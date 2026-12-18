@@ -39,9 +39,7 @@ export type FrameListMethods = {
   init: () => InitResponse;
   retry: () => void;
   selectProfile: () => ProfileSelection;
-  openSettings: (params: {
-    setting: "sharkd" | "profile" | "frameList.columns";
-  }) => void;
+  openSettings: (params: { setting: "sharkd" | "profile" }) => void;
   showLog: () => void;
   frames: (params: FramesRequest) => FramesResponse;
   focus: (params: FocusRequest) => void;

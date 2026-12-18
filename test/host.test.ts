@@ -8,9 +8,8 @@ import { FrameSelection } from "../src/frameSelection";
 import { FrameTreeDataProvider } from "../src/frameTreeDataProvider";
 import FrameTreeProvider from "../src/frameTreeProvider";
 import { getHexFrame } from "../src/hexData";
-import { getColumnFields } from "../src/columns";
 import { toGridRow } from "../src/webview/frameListModel";
-import type { InfoResponse, TreeNode } from "../src/types/sharkd";
+import type { TreeNode } from "../src/types/sharkd";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -69,7 +68,9 @@ describe("capture lifecycle", () => {
           ? { frames: 2 }
           : method === "info"
             ? { columns: [] }
-            : { status: "OK" },
+            : method === "status"
+              ? { frames: 2, duration: 0 }
+              : { status: "OK" },
       );
       vi.spyOn(Sharkd.prototype, "getClient").mockResolvedValue({
         request,
@@ -118,7 +119,9 @@ describe("capture lifecycle", () => {
         ? { frames: 2 }
         : method === "info"
           ? { columns: [] }
-          : { status: "OK" },
+          : method === "status"
+            ? { frames: 2, duration: 0 }
+            : { status: "OK" },
     );
     vi.spyOn(Sharkd.prototype, "getClient").mockResolvedValue({
       request,
@@ -271,23 +274,7 @@ describe("protocol tree and hex data", () => {
   });
 });
 
-describe("frame columns", () => {
-  const info = { columns: [{ format: "%m", name: "Number" }] } as InfoResponse;
-  it("resolves built-in and custom columns including negative occurrences", () => {
-    expect(
-      getColumnFields(
-        { number: "%m", port: "tcp.port", last: "tcp.port:-1" },
-        info,
-      ),
-    ).toEqual({ column0: 0, column1: "tcp.port:0", column2: "tcp.port:-1" });
-  });
-  it("rejects invalid column formats instead of sending -1 or default columns", () => {
-    expect(() => getColumnFields({ number: "%missing" }, info)).toThrow(
-      "Unknown",
-    );
-    expect(() => getColumnFields({}, info)).toThrow("at least one");
-    expect(() => getColumnFields({ number: "" }, info)).toThrow("nonempty");
-  });
+describe("frame grid rows", () => {
   it("preserves frame IDs, numeric precision, leading zeros, and missing colors", () => {
     expect(
       toGridRow({ num: 42, c: ["001", "0.000000", "9007199254740993"] }, true),

@@ -6,7 +6,7 @@ export interface CaptureError {
   description: string;
   hint: string;
   details: string;
-  setting?: "sharkd" | "profile" | "frameList.columns";
+  setting?: "sharkd" | "profile";
 }
 
 export function describeCaptureError(error: unknown): CaptureError {
@@ -52,16 +52,6 @@ export function describeCaptureError(error: unknown): CaptureError {
       hint: "Check the sharkd executable and Wireshark profile in settings, then try again. The log may contain more details.",
       details,
       setting: "sharkd",
-    };
-  }
-  if (/column.*format|frame list column/i.test(details)) {
-    return {
-      icon: "columns",
-      title: "Check your packet columns",
-      description: "One or more column formats could not be used.",
-      hint: "Correct the column configuration or restore the default columns, then try again.",
-      details,
-      setting: "frameList.columns",
     };
   }
   return {

@@ -6,7 +6,6 @@ import {
 } from "json-rpc-2.0";
 import * as vscode from "vscode";
 import type CaptureSession from "./captureSession";
-import { defaultColumns, getColumnFields } from "./columns";
 import { framePage } from "./framePaging";
 import type { FrameSelection } from "./frameSelection";
 import type {
@@ -35,7 +34,6 @@ export default class FrameList {
   #initialized?: Promise<Omit<InitResponse, "filterState" | "history">>;
   #filter: FilterState = { filter: "", revision: 0, numRows: 0 };
   #applying = 0;
-  #columnFields: Record<`column${number}`, string | number> = {};
   #disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -99,7 +97,7 @@ export default class FrameList {
     });
     this.#rpc.addMethod("selectProfile", () => this.chooseProfile());
     this.#rpc.addMethod("openSettings", async ({ setting }) => {
-      const allowed = ["sharkd", "profile", "frameList.columns"];
+      const allowed = ["sharkd", "profile"];
       const query = allowed.includes(setting) ? `crumbs.${setting}` : "crumbs";
       await vscode.commands.executeCommand(
         "workbench.action.openSettings",
@@ -136,7 +134,6 @@ export default class FrameList {
         try {
           frames = await client.request("frames", {
             ...page,
-            ...this.#columnFields,
             ...(filter.filter ? { filter: filter.filter } : {}),
           });
         } catch (error) {
@@ -308,19 +305,14 @@ export default class FrameList {
         },
         async () => {
           try {
-            const { analyse, info } = await this.session.load();
+            const { analyse, status } = await this.session.load();
             const config = vscode.workspace.getConfiguration(
               "crumbs.frameList",
               this.session.uri,
             );
-            const columns = config.get<Record<string, string>>(
-              "columns",
-              defaultColumns,
-            );
-            this.#columnFields = getColumnFields(columns, info);
             return {
               numRows: analyse.frames,
-              columnHeaders: Object.keys(columns),
+              columnHeaders: status.columns ?? [],
               colorCoding: config.get("colorCoding", true),
               profile: this.session.profile,
             };

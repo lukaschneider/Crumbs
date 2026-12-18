@@ -114,34 +114,6 @@
             "description": "Default Wireshark configuration profile for captures. Leave empty to use Wireshark's default configuration. The profile picker applies a profile to the active capture only; its star button changes this default.",
             "scope": "machine"
           },
-          "crumbs.frameList.columns": {
-            "type": "object",
-            "default": {
-              "Number": "%m",
-              "Time": "%t",
-              "Source": "%s",
-              "Destination": "%d",
-              "Protocol": "%p",
-              "Length": "%L",
-              "Info": "%i"
-            },
-            "examples": [
-              {
-                "Number": "%m",
-                "Time": "%t",
-                "Source": "%s",
-                "Destination": "%d",
-                "Protocol": "%p",
-                "Length": "%L",
-                "Info": "%i"
-              }
-            ],
-            "markdownDescription": "The columns to be displayed in the frame list.\n\n**Note:** Run `tshark -G column-formats` to see available field types or use a display filter field. See available fields here: https://www.wireshark.org/docs/dfref/. If you need to add field occurrence you can do so by adding \":`occurrence`\".",
-            "additionalProperties": {
-              "type": "string",
-              "description": "Key is the column title and value is the field type or expression."
-            }
-          },
           "crumbs.frameList.colorCoding": {
             "type": "boolean",
             "default": true,

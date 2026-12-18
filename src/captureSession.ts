@@ -3,7 +3,11 @@ import * as vscode from "vscode";
 import { CaptureFilters } from "./captureFilters";
 import { Sharkd, type SharkdClient } from "./sharkd";
 import { resolveSharkdPath } from "./sharkdPath";
-import type { AnalyseResponse, InfoResponse } from "./types/sharkd";
+import type {
+  AnalyseResponse,
+  InfoResponse,
+  StatusResponse,
+} from "./types/sharkd";
 
 /**
  * One sharkd session per editor pane. Panes of the same file keep independent
@@ -19,6 +23,7 @@ export default class CaptureSession {
     client: SharkdClient;
     analyse: AnalyseResponse;
     info: InfoResponse;
+    status: StatusResponse;
   }>;
 
   constructor(
@@ -98,10 +103,11 @@ export default class CaptureSession {
   async #load() {
     const client = await this.sharkd.getClient();
     await client.request("load", { file: this.uri.fsPath });
-    const [analyse, info] = await Promise.all([
+    const [analyse, info, status] = await Promise.all([
       client.request("analyse"),
       client.request("info"),
+      client.request("status"),
     ]);
-    return { client, analyse, info };
+    return { client, analyse, info, status };
   }
 }

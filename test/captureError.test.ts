@@ -20,11 +20,6 @@ describe("capture error guidance", () => {
       "sharkd",
     ],
     ["EACCES: permission denied", "Access was denied", "sharkd"],
-    [
-      "Unknown frame list column format: %missing",
-      "Check your packet columns",
-      "frameList.columns",
-    ],
   ])("explains %s and offers relevant settings", (message, title, setting) => {
     const error = describeCaptureError(new Error(message));
     expect(error.title).toBe(title);

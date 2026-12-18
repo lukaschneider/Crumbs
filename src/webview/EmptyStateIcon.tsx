@@ -7,7 +7,6 @@ export type EmptyStateIconKind =
   | "settings"
   | "lock"
   | "clock"
-  | "columns"
   | "warning";
 
 const captureSymbols = {
@@ -35,12 +34,6 @@ const captureSymbols = {
     <>
       <circle cx="25" cy="36" r="10" />
       <path d="M25 30v7l4 2" />
-    </>
-  ),
-  columns: (
-    <>
-      <rect x="14" y="26" width="22" height="22" rx="2" />
-      <path d="M14 32h22M21 26v22M28 26v22" />
     </>
   ),
   warning: <path d="m25 26 12 22H13ZM25 33v7M25 44h.01" />,

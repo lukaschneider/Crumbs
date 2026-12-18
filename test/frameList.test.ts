@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { JSONRPCClient } from "json-rpc-2.0";
-import { EventEmitter, commands, configuration, window } from "./vscode";
+import { EventEmitter, commands, window } from "./vscode";
 import FrameList from "../src/frameList";
 import type CaptureSession from "../src/captureSession";
 import { FrameSelection } from "../src/frameSelection";
@@ -59,6 +59,11 @@ function editor(
       client: { request },
       analyse: { frames: 10 },
       info: { columns: [{ name: "Number", format: "%m" }] },
+      status: {
+        frames: 10,
+        duration: 0,
+        columns: ["Number", "Time", "Source"],
+      },
     })),
     filters: {
       validate: vi.fn(async () => ({ valid: true })),
@@ -67,7 +72,6 @@ function editor(
       complete: vi.fn(),
     },
   };
-  configuration["crumbs.frameList.columns"] = { number: "%m" };
   const selection = shared?.selection ?? new FrameSelection();
   const history =
     shared?.history ??
@@ -154,7 +158,6 @@ describe("frame list RPC", () => {
     expect(first.request).toHaveBeenLastCalledWith("frames", {
       filter: "udp",
       limit: 100,
-      column0: 0,
     });
     await second.rpc.request("frames", {
       startIndex: 0,
@@ -165,7 +168,6 @@ describe("frame list RPC", () => {
     expect(second.request).toHaveBeenLastCalledWith("frames", {
       filter: "dns",
       limit: 100,
-      column0: 0,
     });
     expect(first.request).toHaveBeenCalledTimes(1);
     expect(first.history.items).toEqual(["dns", "udp"]);
@@ -318,13 +320,13 @@ describe("frame list RPC", () => {
     closed.fire();
     expect(session.dispose).toHaveBeenCalledOnce();
   });
-  it("initializes before script loading, uses bounded paging and stable configured columns", async () => {
+  it("initializes before script loading, uses bounded paging and profile columns", async () => {
     const { rpc, request, panel } = editor();
     expect(panel.webview.html).toContain("Content-Security-Policy");
     expect(panel.webview.html).toContain("defer");
     expect(await rpc.request("init", undefined)).toEqual({
       numRows: 10,
-      columnHeaders: ["number"],
+      columnHeaders: ["Number", "Time", "Source"],
       colorCoding: true,
       profile: "",
       filterState: { filter: "", revision: 0, numRows: 10 },
@@ -334,12 +336,10 @@ describe("frame list RPC", () => {
     await rpc.request("frames", { startIndex: 100, endIndex: 200 });
     expect(request).toHaveBeenNthCalledWith(1, "frames", {
       limit: 100,
-      column0: 0,
     });
     expect(request).toHaveBeenNthCalledWith(2, "frames", {
       skip: 100,
       limit: 100,
-      column0: 0,
     });
   });
   it("rejects invalid ranges without forwarding them", async () => {

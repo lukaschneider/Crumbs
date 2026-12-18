@@ -140,6 +140,14 @@ export interface StatusResponse {
   duration: number; // time diff between first frame and last loaded frame
   filename?: string; // only present if a file is loaded
   filesize?: number; // in bytes
+  columns?: string[]; // active column titles of the profile (after load)
+  // biome-ignore lint/style/useNamingConvention: sharkd returns this field as snake_case
+  column_info?: {
+    title: string;
+    format: string;
+    visible: boolean;
+    display: string;
+  }[];
 }
 
 // https://wiki.wireshark.org/sharkd-JSON-RPC#request-types
