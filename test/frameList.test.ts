@@ -6,6 +6,7 @@ import FrameList from "../src/frameList";
 import type CaptureSession from "../src/captureSession";
 import { FrameSelection } from "../src/frameSelection";
 import type { FrameResponse } from "../src/types/sharkd";
+import type { FilterValidation } from "../src/types/displayFilter";
 import { FilterHistory } from "../src/filterHistory";
 import FrameTreeProvider from "../src/frameTreeProvider";
 import type {
@@ -66,7 +67,7 @@ function editor(
       },
     })),
     filters: {
-      validate: vi.fn(async () => ({ valid: true })),
+      validate: vi.fn(async (): Promise<FilterValidation> => ({ valid: true })),
       count: vi.fn(async () => 3),
       observe: vi.fn(),
       complete: vi.fn(),
@@ -299,6 +300,35 @@ describe("frame list RPC", () => {
         params: { profile: "Customers/ACME" },
       }),
     );
+  });
+  it("keeps the active filter when changing profiles", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("applyFilter", { filter: "udp" });
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await rpc.request("selectProfile", undefined);
+    // The filter is re-applied against the new profile's session.
+    expect(session.filters.validate).toHaveBeenCalledWith("udp");
+    expect(session.filters.count).toHaveBeenCalledWith("udp");
+    // The init response still carries the active filter.
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      filterState: { filter: "udp", numRows: 3 },
+    });
+  });
+  it("continues without the filter when it is invalid in the new profile", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("applyFilter", { filter: "udp" });
+    session.filters.validate.mockResolvedValueOnce({
+      valid: false,
+      message: "unknown field",
+    });
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await rpc.request("selectProfile", undefined);
+    expect(session.reportError).toHaveBeenCalled();
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      filterState: { filter: "" },
+    });
   });
   it("does not restart when the chosen profile is already active", async () => {
     const { rpc, session, panel } = editor();

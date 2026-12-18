@@ -216,6 +216,7 @@ export default class FrameList {
    * Open the profile picker for this pane. Accepting an item applies it to
    * this pane only and restarts its session once when the profile changed;
    * the webview is notified so it can reload. Cancelling changes nothing.
+   * An active display filter is re-applied against the new profile's session.
    */
   async chooseProfile(): Promise<ProfileSelection> {
     const profile = await selectProfile(this.session.uri, {
@@ -227,7 +228,16 @@ export default class FrameList {
     const changed = profile !== this.session.profile;
     this.session.setProfile(profile);
     if (changed && !this.#disposed) {
+      const previousFilter = this.#filter.filter;
       this.#reset();
+      if (previousFilter) {
+        try {
+          await this.#applyFilter(previousFilter);
+        } catch (error) {
+          // The filter may reference fields unavailable in the new profile.
+          this.session.reportError(error);
+        }
+      }
       this.#rpc.notify("profileChanged", { profile });
     }
     return { selected: true, profile, changed };

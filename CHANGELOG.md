@@ -12,6 +12,7 @@ All notable changes to Crumbs will be documented here.
 
 - Each editor pane now runs its own sharkd session (`CaptureSession`) instead of sharing one per file, so split panes of the same capture keep independent loads, filters, and profile choices. The tradeoff is one sharkd process per pane.
 - Removed the `crumbs.frameList.columns` setting. Frame list columns now come from the active Wireshark profile via sharkd's `status` RPC, so each profile can have its own column layout. Customize columns in Wireshark (Edit → Preferences → Columns).
+- Switching profiles keeps the active display filter, re-applied against the new profile's session.
 
 ## [1.3.2] - 2026-11-17
 
