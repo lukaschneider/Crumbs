@@ -2,7 +2,7 @@
   "name": "crumbs",
   "displayName": "Crumbs",
   "description": "Explore packet captures in VS Code with Wireshark display filters, protocol trees, and synchronized hex inspection.",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "publisher": "lukaschneider",
   "author": "Lukas Schneider",
   "license": "MIT",
@@ -96,6 +96,12 @@
             "description": "Path to the sharkd executable. Leave empty to detect Wireshark in standard Windows installation folders, then fall back to sharkd on PATH. An explicit custom path always takes precedence.",
             "scope": "machine"
           },
+          "crumbs.tshark": {
+            "type": "string",
+            "default": "tshark",
+            "description": "Path to the tshark binary, used to discover Wireshark profiles for the profile picker.",
+            "scope": "machine"
+          },
           "crumbs.wireshark": {
             "type": "string",
             "default": "wireshark",
@@ -105,7 +111,7 @@
           "crumbs.profile": {
             "type": "string",
             "default": "",
-            "description": "Wireshark configuration profile to use. Leave empty to use the default profile.",
+            "description": "Default Wireshark configuration profile for captures. Leave empty to use Wireshark's default configuration. The profile picker applies a profile to the active capture only; its star button changes this default.",
             "scope": "machine"
           },
           "crumbs.frameList.columns": {
@@ -164,6 +170,11 @@
       }
     ],
     "commands": [
+      {
+        "command": "crumbs.selectProfile",
+        "title": "Select Wireshark Profile",
+        "category": "Crumbs"
+      },
       {
         "command": "crumbs.filter.apply.selected",
         "title": "Selected",

@@ -29,13 +29,16 @@ declare global {
     };
     mutationCount: number;
     observer: MutationObserver;
+    crumbsResetCount: number;
   }
 }
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.crumbsMessages = [];
+    window.crumbsResetCount = 0;
     let retried = false;
+    let profile = "";
     let applied = "";
     let revision = 0;
     let history = ["dns", "tcp.port == 80"];
@@ -53,12 +56,14 @@ test.beforeEach(async ({ page }) => {
         window.crumbsMessages.push(message);
         if (message.method === "retry") {
           retried = true;
+          window.crumbsResetCount++;
         }
         const failure =
           !retried &&
           (message.method === "init" && scenario === "missing"
             ? "Failed to start sharkd: spawn sharkd ENOENT"
-            : message.method === "init" && scenario === "profile"
+            : message.method === "init" &&
+                (scenario === "profile" || scenario === "profile-cancel")
               ? 'Sharkd exited (1): Configuration profile "Test" does not exist'
               : message.method === "frames" && scenario === "paging"
                 ? "The value for skip must be a positive integer"
@@ -102,6 +107,7 @@ test.beforeEach(async ({ page }) => {
                   }
                 : {
                     numRows,
+                    profile,
                     filterState: {
                       filter: applied,
                       revision,
@@ -230,6 +236,32 @@ test.beforeEach(async ({ page }) => {
             ? history.filter((item) => item !== message.params?.remove)
             : [];
           result = history;
+        } else if (message.method === "selectProfile") {
+          // Emulate the extension: apply the choice to this capture, restart
+          // it once when the profile changed, and notify the webview.
+          if (scenario === "profile-cancel") {
+            result = { selected: false };
+          } else {
+            const changed = profile !== "Classic";
+            profile = "Classic";
+            if (changed) {
+              retried = true;
+              window.crumbsResetCount++;
+              setTimeout(
+                () =>
+                  window.postMessage(
+                    {
+                      jsonrpc: "2.0",
+                      method: "profileChanged",
+                      params: { profile },
+                    },
+                    "*",
+                  ),
+                0,
+              );
+            }
+            result = { selected: true, profile, changed };
+          }
         }
         setTimeout(
           () =>
@@ -800,23 +832,82 @@ test("missing Wireshark offers settings, diagnostics, and a working retry withou
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("profile errors link to profile settings", async ({ page }) => {
+test("profile errors offer a picker that recovers with exactly one restart", async ({
+  page,
+}) => {
   await page.goto("/list?scenario=profile");
   await expect(
     page.getByRole("heading", { name: "Wireshark profile unavailable" }),
   ).toBeVisible();
   await expect(page.getByText(/switch back to Default/)).toBeVisible();
-  await page.getByRole("button", { name: "Open settings" }).click();
+  await page.getByRole("button", { name: "Choose profile" }).click();
   await expect
     .poll(() =>
-      page.evaluate(
-        () =>
-          window.crumbsMessages.find(
-            (message) => message.method === "openSettings",
-          )?.params?.setting,
+      page.evaluate(() =>
+        window.crumbsMessages.some(
+          (message) => message.method === "selectProfile",
+        ),
       ),
     )
-    .toBe("profile");
+    .toBe(true);
+  await expect(page.getByText("001", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  // The extension restarted the capture once; the webview did not retry.
+  expect(await page.evaluate(() => window.crumbsResetCount)).toBe(1);
+  expect(
+    await page.evaluate(
+      () =>
+        window.crumbsMessages.filter((message) => message.method === "retry")
+          .length,
+    ),
+  ).toBe(0);
+});
+
+test("cancelling profile selection keeps the error without restarting", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=profile-cancel");
+  await expect(
+    page.getByRole("heading", { name: "Wireshark profile unavailable" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Choose profile" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.crumbsMessages.some(
+          (message) => message.method === "selectProfile",
+        ),
+      ),
+    )
+    .toBe(true);
+  await expect(
+    page.getByRole("heading", { name: "Wireshark profile unavailable" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.crumbsResetCount)).toBe(0);
+});
+
+test("the footer shows the capture profile and applies a new one", async ({
+  page,
+}) => {
+  await page.goto("/list");
+  const button = page.getByRole("button", { name: "Default", exact: true });
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.crumbsMessages.some(
+          (message) => message.method === "selectProfile",
+        ),
+      ),
+    )
+    .toBe(true);
+  // The capture restarted once with the chosen profile and the footer follows.
+  await expect(
+    page.getByRole("button", { name: "Classic", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("001", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.crumbsResetCount)).toBe(1);
 });
 
 test("paging failures replace the grid with recovery guidance", async ({

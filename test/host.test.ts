@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { commands, configuration, workspace } from "./vscode";
+import CaptureSession from "../src/captureSession";
 import PcapDocument from "../src/pcapDocument";
 import { Sharkd } from "../src/sharkd";
 import { FrameSelection } from "../src/frameSelection";
@@ -15,20 +16,78 @@ beforeEach(() => vi.clearAllMocks());
 
 describe("capture lifecycle", () => {
   it("retry creates a new reader and rereads the current settings", async () => {
-    const document = new PcapDocument(vscode.Uri.file("capture.pcap"));
-    const original = document.sharkd;
+    const session = new CaptureSession(vscode.Uri.file("capture.pcap"));
+    const original = session.sharkd;
     const stop = vi.spyOn(original, "stop");
     configuration["crumbs.sharkd"] = "custom-sharkd";
     try {
-      document.reset();
+      session.reset();
       expect(stop).toHaveBeenCalledOnce();
-      expect(document.sharkd).not.toBe(original);
+      expect(session.sharkd).not.toBe(original);
       expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
     } finally {
       delete configuration["crumbs.sharkd"];
-      document.dispose();
+      session.dispose();
     }
-    expect(() => document.reset()).toThrow("closed");
+    expect(() => session.reset()).toThrow("closed");
+  });
+  it("prefers a per-pane profile override over the configured default", () => {
+    configuration["crumbs.profile"] = "Classic";
+    const session = new CaptureSession(vscode.Uri.file("capture.pcap"));
+    try {
+      expect(session.profile).toBe("Classic");
+      session.setProfile("Customers/ACME");
+      expect(session.profile).toBe("Customers/ACME");
+      // An explicit empty value pins the pane to Wireshark's default.
+      session.setProfile("");
+      expect(session.profile).toBe("");
+      session.setProfile(undefined);
+      expect(session.profile).toBe("Classic");
+      // A reset rebuilds the reader while keeping the override.
+      const original = session.sharkd;
+      session.setProfile("Customers/ACME");
+      session.reset();
+      expect(session.sharkd).not.toBe(original);
+      expect(session.profile).toBe("Customers/ACME");
+    } finally {
+      delete configuration["crumbs.profile"];
+      session.dispose();
+    }
+  });
+  it("keeps panes of the same file independent", async () => {
+    configuration["crumbs.profile"] = "Classic";
+    const uri = vscode.Uri.file("capture.pcap");
+    const first = new CaptureSession(uri);
+    const second = new CaptureSession(uri);
+    try {
+      first.setProfile("Customers/ACME");
+      expect(first.profile).toBe("Customers/ACME");
+      // The other pane still follows the configured default.
+      expect(second.profile).toBe("Classic");
+      const request = vi.fn(async (method: string) =>
+        method === "analyse"
+          ? { frames: 2 }
+          : method === "info"
+            ? { columns: [] }
+            : { status: "OK" },
+      );
+      vi.spyOn(Sharkd.prototype, "getClient").mockResolvedValue({
+        request,
+      } as unknown as Awaited<ReturnType<Sharkd["getClient"]>>);
+      const [firstLoad, secondLoad] = await Promise.all([
+        first.load(),
+        second.load(),
+      ]);
+      // Each pane loads the capture through its own session.
+      expect(firstLoad).not.toBe(secondLoad);
+      expect(
+        request.mock.calls.filter(([method]) => method === "load"),
+      ).toHaveLength(2);
+    } finally {
+      delete configuration["crumbs.profile"];
+      first.dispose();
+      second.dispose();
+    }
   });
   it("an older failed load cannot evict the new session's cached load", async () => {
     let fail: (error: Error) => void = () => {};
@@ -43,17 +102,17 @@ describe("capture lifecycle", () => {
       .mockResolvedValue({ request } as unknown as Awaited<
         ReturnType<Sharkd["getClient"]>
       >);
-    const document = new PcapDocument(vscode.Uri.file("capture.pcap"));
-    const first = expect(document.load()).rejects.toThrow("old session");
-    document.reset();
-    const second = document.load();
+    const session = new CaptureSession(vscode.Uri.file("capture.pcap"));
+    const first = expect(session.load()).rejects.toThrow("old session");
+    session.reset();
+    const second = session.load();
     fail(new Error("old session"));
     await first;
     await second;
-    expect(document.load()).toBe(second);
-    document.dispose();
+    expect(session.load()).toBe(second);
+    session.dispose();
   });
-  it("loads native paths once for concurrent and split editors", async () => {
+  it("loads the capture once for concurrent requests", async () => {
     const request = vi.fn(async (method: string) =>
       method === "analyse"
         ? { frames: 2 }
@@ -69,26 +128,18 @@ describe("capture lifecycle", () => {
       fsPath: "C:\\captures\\space name.pcap",
       path: "/C:/captures/space name.pcap",
     } as vscode.Uri;
-    const document = new PcapDocument(uri);
-    const [first, second] = await Promise.all([
-      document.load(),
-      document.load(),
-    ]);
+    const session = new CaptureSession(uri);
+    const [first, second] = await Promise.all([session.load(), session.load()]);
     expect(first).toBe(second);
-    await document.load();
+    await session.load();
     expect(
       request.mock.calls.filter(([method]) => method === "load"),
     ).toHaveLength(1);
     expect(request).toHaveBeenCalledWith("load", { file: uri.fsPath });
-    document.dispose();
-    document.dispose();
+    session.dispose();
+    session.dispose();
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(commands.executeCommand).toHaveBeenLastCalledWith(
-      "setContext",
-      "openDocumentCount",
-      0,
-    );
-    await expect(document.load()).rejects.toThrow("closed");
+    await expect(session.load()).rejects.toThrow("closed");
   });
   it("allows retrying a failed load", async () => {
     const request = vi
@@ -98,10 +149,25 @@ describe("capture lifecycle", () => {
     vi.spyOn(Sharkd.prototype, "getClient").mockResolvedValue({
       request,
     } as unknown as Awaited<ReturnType<Sharkd["getClient"]>>);
+    const session = new CaptureSession(vscode.Uri.file("capture.pcap"));
+    await expect(session.load()).rejects.toThrow("bad file");
+    await expect(session.load()).resolves.toBeDefined();
+    session.dispose();
+  });
+  it("tracks open documents and disposes them once", () => {
     const document = new PcapDocument(vscode.Uri.file("capture.pcap"));
-    await expect(document.load()).rejects.toThrow("bad file");
-    await expect(document.load()).resolves.toBeDefined();
+    expect(commands.executeCommand).toHaveBeenLastCalledWith(
+      "setContext",
+      "openDocumentCount",
+      1,
+    );
     document.dispose();
+    document.dispose();
+    expect(commands.executeCommand).toHaveBeenLastCalledWith(
+      "setContext",
+      "openDocumentCount",
+      0,
+    );
   });
 });
 

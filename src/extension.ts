@@ -29,8 +29,13 @@ export function activate(context: vscode.ExtensionContext) {
       output.show(true);
     }),
   );
-  new FrameListProvider(context, selection, (message) =>
+  const frameLists = new FrameListProvider(context, selection, (message) =>
     output.appendLine(message),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("crumbs.selectProfile", () =>
+      frameLists.selectActiveProfile(),
+    ),
   );
   new FrameHexProvider(context, selection);
   new FrameTreeProvider(context, selection);

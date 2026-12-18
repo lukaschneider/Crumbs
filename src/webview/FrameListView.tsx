@@ -145,6 +145,7 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   const [api, setApi] = useState<GridApi<GridRow> | null>(null);
   const [ready, setReady] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const acceptFilter = useCallback((next: FilterState) => {
     if (filterRef.current && next.revision <= filterRef.current.revision) {
@@ -154,10 +155,24 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     setFilter(next);
     setReady(false);
   }, []);
+  const resetLocal = useCallback(() => {
+    filterRef.current = null;
+    setFilter(null);
+    setInit(null);
+    setApi(null);
+    setReady(false);
+    setAttempt((previous) => previous + 1);
+    setError(null);
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retrying must reinitialize the same RPC connection.
   useEffect(() => {
     let active = true;
     rpc.addMethod("filter", acceptFilter);
+    rpc.addMethod("profileChanged", () => {
+      if (active) {
+        resetLocal();
+      }
+    });
     void Promise.resolve(rpc.request("init")).then(
       (result) => {
         if (!active) {
@@ -175,8 +190,9 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     return () => {
       active = false;
       rpc.removeMethod("filter");
+      rpc.removeMethod("profileChanged");
     };
-  }, [rpc, attempt, acceptFilter]);
+  }, [rpc, attempt, acceptFilter, resetLocal]);
   useEffect(() => {
     if (!api || api.isDestroyed() || !init || !filter || !filter.numRows) {
       return;
@@ -244,17 +260,23 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     setRetrying(true);
     try {
       await rpc.request("retry");
-      filterRef.current = null;
-      setFilter(null);
-      setInit(null);
-      setApi(null);
-      setReady(false);
-      setAttempt((previous) => previous + 1);
-      setError(null);
+      resetLocal();
     } catch (reason) {
       setError(describeCaptureError(reason));
     } finally {
       setRetrying(false);
+    }
+  };
+  const chooseProfile = async () => {
+    setSelecting(true);
+    try {
+      // The extension applies the choice to this capture and notifies
+      // profileChanged when a restart is needed.
+      await rpc.request("selectProfile");
+    } catch (reason) {
+      setError(describeCaptureError(reason));
+    } finally {
+      setSelecting(false);
     }
   };
   const action = (request: PromiseLike<unknown>) => {
@@ -283,7 +305,18 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
         >
           {retrying ? "Retrying…" : "Try again"}
         </button>
-        {error.setting && (
+        {error.setting === "profile" ? (
+          <button
+            className="state-link"
+            type="button"
+            disabled={selecting}
+            onClick={() => {
+              void chooseProfile();
+            }}
+          >
+            {selecting ? "Choosing…" : "Choose profile"}
+          </button>
+        ) : error.setting ? (
           <button
             className="state-link"
             type="button"
@@ -297,7 +330,7 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
           >
             Open settings
           </button>
-        )}
+        ) : null}
         <button
           className="state-link"
           type="button"
@@ -324,7 +357,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     >
       <style>{`
       ${rowStyles}
-      .frame-count { flex: none; padding: 5px 12px; border-top: 1px solid var(--vscode-editorGroup-border); font: 12px var(--vscode-font-family); color: var(--vscode-descriptionForeground); }
+      .frame-footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--vscode-editorGroup-border); }
+      .frame-count { padding: 5px 12px; font: 12px var(--vscode-font-family); color: var(--vscode-descriptionForeground); }
+      .profile-button { flex: none; display: flex; align-items: center; gap: 5px; max-width: 45%; overflow: hidden; border: 0; border-radius: 3px; margin: 2px 4px; padding: 2px 7px; background: transparent; color: var(--vscode-foreground); cursor: pointer; font: 12px var(--vscode-font-family); }
+      .profile-button:hover { background: var(--vscode-toolbar-hoverBackground); }
+      .profile-button:disabled { opacity: .5; cursor: default; }
+      .profile-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .profile-button svg { flex: none; opacity: .8; }
     `}</style>
       <FilterBar
         rpc={rpc}
@@ -434,9 +473,36 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
           </>
         )}
       </div>
-      <div className="frame-count" aria-live="polite">
-        {filter.numRows.toLocaleString()} of {init.numRows.toLocaleString()}{" "}
-        packets{filter.filter ? " · Filter active" : ""}
+      <div className="frame-footer">
+        <div className="frame-count" aria-live="polite">
+          {filter.numRows.toLocaleString()} of {init.numRows.toLocaleString()}{" "}
+          packets{filter.filter ? " · Filter active" : ""}
+        </div>
+        <button
+          className="profile-button"
+          type="button"
+          disabled={selecting}
+          onClick={() => {
+            void chooseProfile();
+          }}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M2 4h6M11 4h3M2 12h3M8 12h6" />
+            <circle cx="9.5" cy="4" r="1.5" />
+            <circle cx="6.5" cy="12" r="1.5" />
+          </svg>
+          <span>{init.profile || "Default"}</span>
+        </button>
       </div>
     </div>
   );

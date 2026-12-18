@@ -1,7 +1,7 @@
 import * as assert from "node:assert/strict";
 import * as vscode from "vscode";
 import { sharkdPath } from "./sharkd.test";
-import PcapDocument from "../pcapDocument";
+import CaptureSession from "../captureSession";
 
 export async function testExtension(file: string) {
   const extension = vscode.extensions.all.find(
@@ -33,12 +33,12 @@ export async function testExtension(file: string) {
     vscode.ConfigurationTarget.Global,
   );
   try {
-    const document = new PcapDocument(vscode.Uri.file(file));
+    const session = new CaptureSession(vscode.Uri.file(file));
     try {
-      assert.equal((await document.load()).analyse.frames, 2);
+      assert.equal((await session.load()).analyse.frames, 2);
     } finally {
-      document.dispose();
-      document.dispose();
+      session.dispose();
+      session.dispose();
     }
     await vscode.commands.executeCommand(
       "vscode.openWith",

@@ -5,14 +5,15 @@ import {
   type TypedJSONRPCServerAndClient,
 } from "json-rpc-2.0";
 import * as vscode from "vscode";
+import type CaptureSession from "./captureSession";
 import { defaultColumns, getColumnFields } from "./columns";
 import { framePage } from "./framePaging";
 import type { FrameSelection } from "./frameSelection";
-import type PcapDocument from "./pcapDocument";
 import type {
   FrameListMethods,
   FrameListWebviewMethods,
   InitResponse,
+  ProfileSelection,
 } from "./types/frameList";
 import type { FrameResponse, FramesResponse } from "./types/sharkd";
 import { webviewHtml } from "./webviewHtml";
@@ -23,6 +24,7 @@ import type {
   FilterState,
 } from "./types/displayFilter";
 import { combineFilter } from "./filterSyntax";
+import { selectProfile } from "./profilePicker";
 
 export default class FrameList {
   #rpc: TypedJSONRPCServerAndClient<FrameListMethods, FrameListWebviewMethods>;
@@ -37,11 +39,12 @@ export default class FrameList {
   #disposables: vscode.Disposable[] = [];
 
   constructor(
-    private readonly document: PcapDocument,
+    private readonly session: CaptureSession,
     private readonly panel: vscode.WebviewPanel,
     context: vscode.ExtensionContext,
     private readonly selection: FrameSelection,
     private readonly history: FilterHistory,
+    private readonly onDispose?: () => void,
   ) {
     panel.webview.options = {
       enableScripts: true,
@@ -73,6 +76,8 @@ export default class FrameList {
         this.#disposables.forEach((disposable) => {
           disposable.dispose();
         });
+        this.session.dispose();
+        this.onDispose?.();
       }),
     );
     if (panel.active) {
@@ -90,21 +95,9 @@ export default class FrameList {
       };
     });
     this.#rpc.addMethod("retry", () => {
-      document.reset();
-      this.#applying++;
-      this.#filter = {
-        filter: "",
-        numRows: 0,
-        revision: this.#filter.revision + 1,
-      };
-      this.#initialized = undefined;
-      this.#pendingFrame = undefined;
-      this.#frame = undefined;
-      this.#frameId = undefined;
-      if (panel.active) {
-        selection.activate(this);
-      }
+      this.#reset();
     });
+    this.#rpc.addMethod("selectProfile", () => this.chooseProfile());
     this.#rpc.addMethod("openSettings", async ({ setting }) => {
       const allowed = ["sharkd", "profile", "frameList.columns"];
       const query = allowed.includes(setting) ? `crumbs.${setting}` : "crumbs";
@@ -117,10 +110,10 @@ export default class FrameList {
       await vscode.commands.executeCommand("crumbs.showOutput");
     });
     this.#rpc.addMethod("validateFilter", ({ filter }) =>
-      document.filters.validate(filter),
+      session.filters.validate(filter),
     );
     this.#rpc.addMethod("completeFilter", ({ text, cursor }) =>
-      document.filters.complete(text, cursor),
+      session.filters.complete(text, cursor),
     );
     this.#rpc.addMethod("applyFilter", ({ filter }) =>
       this.#applyFilter(filter),
@@ -138,7 +131,7 @@ export default class FrameList {
         if (revision !== undefined && revision !== filter.revision) {
           throw new Error("Filter changed");
         }
-        const { client } = await document.load();
+        const { client } = await session.load();
         let frames: FramesResponse[];
         try {
           frames = await client.request("frames", {
@@ -147,7 +140,7 @@ export default class FrameList {
             ...(filter.filter ? { filter: filter.filter } : {}),
           });
         } catch (error) {
-          document.reportError(error);
+          session.reportError(error);
           throw error;
         }
         return { frames, revision: filter.revision };
@@ -178,7 +171,7 @@ export default class FrameList {
         }
         const revision = selection.begin(this);
         if (this.#pendingFrame?.id !== frameId) {
-          const promise = document.load().then(({ client }) =>
+          const promise = session.load().then(({ client }) =>
             client.request("frame", {
               frame: frameId,
               bytes: true,
@@ -205,7 +198,7 @@ export default class FrameList {
         }
         this.#frame = frame;
         this.#frameId = frameId;
-        document.filters.observe(frame);
+        session.filters.observe(frame);
         if (reveal) {
           await vscode.commands.executeCommand("frameTreeReveal");
         }
@@ -216,6 +209,31 @@ export default class FrameList {
       panel.webview,
       vscode.Uri.joinPath(context.extensionUri, "dist", "framelist.js"),
     );
+  }
+
+  get isActive() {
+    return this.panel.active;
+  }
+
+  /**
+   * Open the profile picker for this pane. Accepting an item applies it to
+   * this pane only and restarts its session once when the profile changed;
+   * the webview is notified so it can reload. Cancelling changes nothing.
+   */
+  async chooseProfile(): Promise<ProfileSelection> {
+    const profile = await selectProfile(this.session.uri, {
+      current: this.session.profile,
+    });
+    if (profile === undefined) {
+      return { selected: false };
+    }
+    const changed = profile !== this.session.profile;
+    this.session.setProfile(profile);
+    if (changed && !this.#disposed) {
+      this.#reset();
+      this.#rpc.notify("profileChanged", { profile });
+    }
+    return { selected: true, profile, changed };
   }
 
   async filterFromTree(
@@ -239,11 +257,11 @@ export default class FrameList {
   async #applyFilter(text: string) {
     const attempt = ++this.#applying;
     const filter = text.trim();
-    const validation = await this.document.filters.validate(filter);
+    const validation = await this.session.filters.validate(filter);
     if (!validation.valid) {
       throw new Error(validation.message ?? "Invalid display filter");
     }
-    const numRows = await this.document.filters.count(filter);
+    const numRows = await this.session.filters.count(filter);
     if (attempt !== this.#applying || this.#disposed) {
       throw new Error("Filter request superseded");
     }
@@ -259,24 +277,41 @@ export default class FrameList {
     if (filter) {
       void this.history
         .add(filter)
-        .catch((error) => this.document.reportError(error));
+        .catch((error) => this.session.reportError(error));
     }
     return this.#filter;
+  }
+
+  #reset() {
+    this.session.reset();
+    this.#applying++;
+    this.#filter = {
+      filter: "",
+      numRows: 0,
+      revision: this.#filter.revision + 1,
+    };
+    this.#initialized = undefined;
+    this.#pendingFrame = undefined;
+    this.#frame = undefined;
+    this.#frameId = undefined;
+    if (this.panel.active) {
+      this.selection.activate(this);
+    }
   }
 
   #init() {
     this.#initialized ??= Promise.resolve(
       vscode.window.withProgress<Omit<InitResponse, "filterState" | "history">>(
         {
-          title: `Loading ${this.document.uri.fsPath}`,
+          title: `Loading ${this.session.uri.fsPath}`,
           location: vscode.ProgressLocation.Notification,
         },
         async () => {
           try {
-            const { analyse, info } = await this.document.load();
+            const { analyse, info } = await this.session.load();
             const config = vscode.workspace.getConfiguration(
               "crumbs.frameList",
-              this.document.uri,
+              this.session.uri,
             );
             const columns = config.get<Record<string, string>>(
               "columns",
@@ -287,9 +322,10 @@ export default class FrameList {
               numRows: analyse.frames,
               columnHeaders: Object.keys(columns),
               colorCoding: config.get("colorCoding", true),
+              profile: this.session.profile,
             };
           } catch (error) {
-            this.document.reportError(error);
+            this.session.reportError(error);
             throw error;
           }
         },

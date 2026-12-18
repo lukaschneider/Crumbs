@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { JSONRPCClient } from "json-rpc-2.0";
 import { EventEmitter, commands, configuration, window } from "./vscode";
 import FrameList from "../src/frameList";
-import type PcapDocument from "../src/pcapDocument";
+import type CaptureSession from "../src/captureSession";
 import { FrameSelection } from "../src/frameSelection";
 import type { FrameResponse } from "../src/types/sharkd";
 import { FilterHistory } from "../src/filterHistory";
@@ -12,11 +12,17 @@ import type {
   FrameTreeDataProvider,
   FrameTreeItem,
 } from "../src/frameTreeDataProvider";
+import { selectProfile } from "../src/profilePicker";
+
+vi.mock("../src/profilePicker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/profilePicker")>();
+  return { ...actual, selectProfile: vi.fn() };
+});
 
 function editor(
   request = vi.fn().mockResolvedValue([]),
   shared?: {
-    document: PcapDocument;
+    session?: CaptureSession;
     selection: FrameSelection;
     history: FilterHistory;
   },
@@ -42,9 +48,12 @@ function editor(
     onDidChangeViewState: state.event,
     onDidDispose: closed.event,
   };
-  const document = {
+  const session = {
     reset: vi.fn(),
+    dispose: vi.fn(),
     reportError: vi.fn(),
+    profile: "",
+    setProfile: vi.fn(),
     uri: vscode.Uri.file("capture.pcap"),
     load: vi.fn(async () => ({
       client: { request },
@@ -68,7 +77,7 @@ function editor(
       keys: () => [],
     } as unknown as vscode.Memento);
   const list = new FrameList(
-    shared?.document ?? (document as unknown as PcapDocument),
+    shared?.session ?? (session as unknown as CaptureSession),
     panel as unknown as vscode.WebviewPanel,
     { extensionUri: vscode.Uri.file("extension") } as vscode.ExtensionContext,
     selection,
@@ -81,7 +90,7 @@ function editor(
     closed,
     selection,
     request,
-    document,
+    session,
     list,
     history,
   };
@@ -125,10 +134,9 @@ describe("frame list RPC", () => {
       disposable.dispose();
     });
   });
-  it("keeps split-pane filters independent while sharing history and the capture", async () => {
+  it("keeps split panes independent while sharing history and selection", async () => {
     const first = editor();
-    const second = editor(first.request, {
-      document: first.document as unknown as PcapDocument,
+    const second = editor(vi.fn().mockResolvedValue([]), {
       selection: first.selection,
       history: first.history,
     });
@@ -153,20 +161,29 @@ describe("frame list RPC", () => {
       endIndex: 100,
       revision: 1,
     });
-    expect(first.request).toHaveBeenLastCalledWith("frames", {
+    // Each pane pages through its own session, not the other pane's.
+    expect(second.request).toHaveBeenLastCalledWith("frames", {
       filter: "dns",
       limit: 100,
       column0: 0,
     });
+    expect(first.request).toHaveBeenCalledTimes(1);
     expect(first.history.items).toEqual(["dns", "udp"]);
+    // A profile choice in one pane leaves the other pane untouched.
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await first.rpc.request("selectProfile", undefined);
+    expect(first.session.setProfile).toHaveBeenCalledWith("Classic");
+    expect(first.session.reset).toHaveBeenCalledOnce();
+    expect(second.session.setProfile).not.toHaveBeenCalled();
+    expect(second.session.reset).not.toHaveBeenCalled();
   });
   it("leaves results, history and selection intact when a filter is invalid", async () => {
-    const { rpc, document, selection, history } = editor(
+    const { rpc, session, selection, history } = editor(
       vi.fn().mockResolvedValue({ bytes: "AA==" }),
     );
     await rpc.request("applyFilter", { filter: "udp" });
     await rpc.request("focus", { frameId: 1, reveal: false, revision: 1 });
-    document.filters.validate.mockResolvedValueOnce({ valid: false });
+    session.filters.validate.mockResolvedValueOnce({ valid: false });
     await expect(
       rpc.request("applyFilter", { filter: "udp ==" }),
     ).rejects.toThrow("Invalid");
@@ -177,9 +194,9 @@ describe("frame list RPC", () => {
     });
   });
   it("rejects superseded applies and stale paging and packet selection", async () => {
-    const { rpc, document, request, history, selection } = editor();
+    const { rpc, session, request, history, selection } = editor();
     let finish: (value: number) => void = () => {};
-    document.filters.count.mockImplementationOnce(
+    session.filters.count.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finish = resolve;
@@ -188,7 +205,7 @@ describe("frame list RPC", () => {
     const old = rpc.request("applyFilter", { filter: "tcp" });
     const rejected = expect(old).rejects.toThrow("superseded");
     await vi.waitFor(() =>
-      expect(document.filters.count).toHaveBeenCalledTimes(1),
+      expect(session.filters.count).toHaveBeenCalledTimes(1),
     );
     const state = await rpc.request("applyFilter", { filter: "udp" });
     finish(9);
@@ -218,18 +235,18 @@ describe("frame list RPC", () => {
     });
   });
   it("restarts the session, clears stale selection, and reinitializes on retry", async () => {
-    const { rpc, document, selection } = editor(
+    const { rpc, session, selection } = editor(
       vi.fn().mockResolvedValue({ bytes: "AA==" }),
     );
     await rpc.request("init", undefined);
     await rpc.request("focus", { frameId: 1, reveal: false });
     expect(selection.frame).toBeDefined();
     await rpc.request("retry", undefined);
-    expect(document.reset).toHaveBeenCalledOnce();
+    expect(session.reset).toHaveBeenCalledOnce();
     expect(selection.frame).toBeUndefined();
-    const before = document.load.mock.calls.length;
+    const before = session.load.mock.calls.length;
     await rpc.request("init", undefined);
-    expect(document.load).toHaveBeenCalledTimes(before + 1);
+    expect(session.load).toHaveBeenCalledTimes(before + 1);
   });
   it("opens only supported settings and the diagnostic log", async () => {
     const { rpc } = editor();
@@ -248,6 +265,59 @@ describe("frame list RPC", () => {
       "crumbs.showOutput",
     );
   });
+  it("reports the pane profile during init", async () => {
+    const { rpc, session } = editor();
+    session.profile = "Classic";
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      profile: "Classic",
+    });
+  });
+  it("leaves the session untouched when profile selection is cancelled", async () => {
+    const { rpc, session } = editor();
+    vi.mocked(selectProfile).mockResolvedValue(undefined);
+    expect(await rpc.request("selectProfile", undefined)).toEqual({
+      selected: false,
+    });
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(session.setProfile).not.toHaveBeenCalled();
+  });
+  it("applies a chosen profile to this pane and restarts it once", async () => {
+    const { rpc, session, panel } = editor();
+    vi.mocked(selectProfile).mockResolvedValue("Customers/ACME");
+    expect(await rpc.request("selectProfile", undefined)).toEqual({
+      selected: true,
+      profile: "Customers/ACME",
+      changed: true,
+    });
+    expect(session.setProfile).toHaveBeenCalledWith("Customers/ACME");
+    expect(session.reset).toHaveBeenCalledOnce();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "profileChanged",
+        params: { profile: "Customers/ACME" },
+      }),
+    );
+  });
+  it("does not restart when the chosen profile is already active", async () => {
+    const { rpc, session, panel } = editor();
+    session.profile = "Classic";
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    expect(await rpc.request("selectProfile", undefined)).toEqual({
+      selected: true,
+      profile: "Classic",
+      changed: false,
+    });
+    expect(session.setProfile).toHaveBeenCalledWith("Classic");
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "profileChanged" }),
+    );
+  });
+  it("disposes the pane session when the editor closes", async () => {
+    const { closed, session } = editor();
+    closed.fire();
+    expect(session.dispose).toHaveBeenCalledOnce();
+  });
   it("initializes before script loading, uses bounded paging and stable configured columns", async () => {
     const { rpc, request, panel } = editor();
     expect(panel.webview.html).toContain("Content-Security-Policy");
@@ -256,6 +326,7 @@ describe("frame list RPC", () => {
       numRows: 10,
       columnHeaders: ["number"],
       colorCoding: true,
+      profile: "",
       filterState: { filter: "", revision: 0, numRows: 10 },
       history: [],
     });

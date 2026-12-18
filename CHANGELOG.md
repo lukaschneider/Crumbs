@@ -2,6 +2,16 @@
 
 All notable changes to Crumbs will be documented here.
 
+## [Unreleased]
+
+### Added
+
+- Wireshark profile picker: **Crumbs: Select Wireshark Profile** command, a profile button in the frame list footer, and a **Choose profile** action on profile errors. Accepting a profile applies it to the active pane only and restarts it once; an item's star button changes the default profile (`crumbs.profile`) while keeping the picker open. Profiles are discovered with the new `crumbs.tshark` setting via `tshark -G profiles` on newer Wireshark versions, or by scanning the personal profiles folder on older ones.
+
+### Changed
+
+- Each editor pane now runs its own sharkd session (`CaptureSession`) instead of sharing one per file, so split panes of the same capture keep independent loads, filters, and profile choices. The tradeoff is one sharkd process per pane.
+
 ## [1.3.2] - 2026-11-17
 
 Display filters are back, this time right above the packet list 😎. The rewrite also gets some much-needed polish for the Tree and Hex views, better Windows support, and a refreshed look.

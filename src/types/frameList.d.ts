@@ -9,6 +9,7 @@ export interface InitResponse {
   numRows: number;
   columnHeaders: string[];
   colorCoding: boolean;
+  profile: string;
   filterState: FilterState;
   history: string[];
 }
@@ -30,9 +31,14 @@ export interface FocusRequest {
   revision?: number;
 }
 
+export type ProfileSelection =
+  | { selected: true; profile: string; changed: boolean }
+  | { selected: false };
+
 export type FrameListMethods = {
   init: () => InitResponse;
   retry: () => void;
+  selectProfile: () => ProfileSelection;
   openSettings: (params: {
     setting: "sharkd" | "profile" | "frameList.columns";
   }) => void;
@@ -52,4 +58,5 @@ export type FrameListWebviewMethods = {
   filter: (state: FilterState) => void;
   prepareFilter: (params: { filter: string }) => void;
   history: (items: string[]) => void;
+  profileChanged: (params: { profile: string }) => void;
 };

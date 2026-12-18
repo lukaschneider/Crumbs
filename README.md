@@ -12,7 +12,7 @@ Explore packet captures in VS Code with Wireshark's protocol dissection, familia
 - **Fields and bytes, connected.** Select a protocol field to highlight its bytes. Select bytes to reveal the smallest matching field in the tree.
 - **Display filters with a little help.** Get validation as you type, autocomplete for protocols, fields and operators, and suggestions from values observed in the capture.
 - **Filter directly from a field.** Apply or prepare a filter from the tree, including negation and AND/OR combinations.
-- **Room to compare.** Open captures side by side, or split the same capture into panes with independent filters. Recent filters are shared across your local VS Code profile.
+- **Room to compare.** Open captures side by side, or split the same capture into panes with independent filters, sessions, and profiles. Recent filters are shared across your local VS Code profile.
 - **Comfortable to browse.** Virtualized packet and hex views, Wireshark packet colors, theme-aware selections, and hex/ASCII wrapping for narrower panels.
 
 ## Get started
@@ -53,16 +53,19 @@ Open Settings and search for **Crumbs**.
 | Setting | What it controls |
 | --- | --- |
 | `crumbs.sharkd` | Automatic discovery, or a custom executable path. |
-| `crumbs.profile` | Optional Wireshark profile name; leave empty (the default) to use the default configuration. |
+| `crumbs.tshark` | Path to the tshark binary used to discover Wireshark profiles for the profile picker. |
+| `crumbs.profile` | Default Wireshark profile for captures; leave empty to use Wireshark's default configuration. |
 | `crumbs.frameList.columns` | Column names and Wireshark formats or display fields. |
 | `crumbs.frameList.colorCoding` | Wireshark packet coloring; selections use VS Code theme colors. |
 | `crumbs.frameHex.enableRowWrap` | Wrap ASCII below hex when space is limited. |
 | `crumbs.frameHex.rowLength` | Bytes per row; defaults to `16`. |
 | `crumbs.frameHex.setLength` | Bytes per group; defaults to `8`. |
 
-Hex settings take effect immediately. Reopen a capture after changing its columns, packet colors, profile, or executable.
+Hex settings take effect immediately. Reopen a capture after changing its columns, packet colors, or executable.
 
-**Trouble opening a capture?** The error page offers relevant hints, **Open settings**, and **Show log**. Check that `sharkd` is installed and that any selected Wireshark profile exists, then choose **Try again**. No named profile is required: leave `crumbs.profile` empty to use the default configuration. If you previously saved `Default` as the setting value and it cannot be found, clear the value.
+**Profiles.** The profile button in the frame list footer shows the profile of the open pane; click it (or run **Crumbs: Select Wireshark Profile**) to pick a profile for that pane only — its capture restarts once with the new profile. Profiles are discovered with the configured `crumbs.tshark`. In the picker, the ★ marks the default profile from `crumbs.profile`; use an item's star button to change that default without leaving the picker. Each pane keeps its own sharkd session and profile choice, so split panes of the same file stay independent; a pane's choice lasts until that pane is closed.
+
+**Trouble opening a capture?** The error page offers relevant hints, **Open settings** (or **Choose profile** for profile problems), and **Show log**. Check that `sharkd` is installed and that any selected Wireshark profile exists, then choose **Try again**. No named profile is required: leave `crumbs.profile` empty to use the default configuration. If you previously saved `Default` as the setting value and it cannot be found, clear the value or pick **Default** in the profile picker.
 
 The **Crumbs (sharkd)** output channel includes sharkd version/build output, extension and host versions, capture/profile context, executable arguments, JSON-RPC requests and timings, process exit details, and complete error output. Successful packet responses are summarized by size. When reporting an issue, copy the log from session startup through the failure; it includes local file paths and display filters.
 
