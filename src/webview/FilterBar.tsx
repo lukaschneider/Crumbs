@@ -41,6 +41,7 @@ const styles = `
 .filter-status > span { min-width: 0; overflow-wrap: anywhere; }
 .filter-status .warning { color: var(--vscode-editorWarning-foreground); }
 .filter-popup { position: absolute; left: 12px; top: 100%; display: flex; flex-direction: column; width: min(540px, calc(100% - 24px)); max-height: min(320px, 60vh); overflow: hidden; box-sizing: border-box; border: 1px solid var(--vscode-editorSuggestWidget-border); border-radius: 3px; background: var(--vscode-editorSuggestWidget-background, var(--vscode-editor-background)); color: var(--vscode-editorSuggestWidget-foreground, var(--vscode-foreground)); box-shadow: 0 4px 12px var(--vscode-widget-shadow); }
+.filter-popup-right { left: auto; right: 12px; }
 .filter-popup-label, .filter-popup-hint { flex: none; padding: 5px 8px; font-size: 11px; color: var(--vscode-descriptionForeground); }
 .filter-popup-header { display: flex; flex: none; align-items: center; justify-content: space-between; padding-right: 4px; }
 .filter-popup-list { min-height: 0; overflow: auto; padding: 2px; }
@@ -55,7 +56,7 @@ const styles = `
 .filter-history-row:focus-within { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
 .filter-history-row .filter-option { display: flex; padding-left: 4px; }
 .filter-history-row .filter-toolbar-button { color: inherit; }
-@media (max-width: 450px) { .filter-bar { padding-left: 8px; padding-right: 8px; } .filter-controls { gap: 4px; } .filter-apply { padding: 0 8px; } .filter-popup { left: 8px; width: calc(100% - 16px); } }
+@media (max-width: 450px) { .filter-bar { padding-left: 8px; padding-right: 8px; } .filter-controls { gap: 4px; } .filter-apply { padding: 0 8px; } .filter-popup { left: 8px; width: calc(100% - 16px); } .filter-popup-right { left: auto; right: 8px; } }
 `;
 
 export function FilterBar({
@@ -489,7 +490,10 @@ export function FilterBar({
         </div>
       )}
       {popup === "history" && (
-        <section className="filter-popup" aria-label="Recent display filters">
+        <section
+          className="filter-popup filter-popup-right"
+          aria-label="Recent display filters"
+        >
           <div className="filter-popup-header">
             <span className="filter-popup-label">Recent filters</span>
             <button
