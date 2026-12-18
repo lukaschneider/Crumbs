@@ -52,6 +52,29 @@ export default class FrameTreeProvider {
       }
     }
     context.subscriptions.push(
+      vscode.commands.registerCommand(
+        "crumbs.column.apply",
+        async (item?: FrameTreeItem) => {
+          const owner = selection.owner;
+          if (
+            !(item instanceof FrameTreeItem) ||
+            !data.hasItem(item) ||
+            !item.node.fn ||
+            !(owner instanceof FrameList)
+          ) {
+            return;
+          }
+          try {
+            await owner.addColumn(item.node.fn);
+          } catch (error) {
+            void vscode.window.showErrorMessage(
+              `Couldn’t add column: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        },
+      ),
+    );
+    context.subscriptions.push(
       data,
       tree,
       selection.onDidChange(update),

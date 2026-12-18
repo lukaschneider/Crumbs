@@ -148,6 +148,11 @@
         "category": "Crumbs"
       },
       {
+        "command": "crumbs.column.apply",
+        "title": "Apply as Column",
+        "category": "Crumbs"
+      },
+      {
         "command": "crumbs.filter.apply.selected",
         "title": "Selected",
         "category": "Crumbs"
@@ -229,6 +234,11 @@
           "submenu": "crumbs.filter.prepare",
           "when": "view == crumbsFrameTree && viewItem == crumbsFilterable",
           "group": "filter@2"
+        },
+        {
+          "command": "crumbs.column.apply",
+          "when": "view == crumbsFrameTree && viewItem == crumbsFilterable",
+          "group": "filter@3"
         }
       ],
       "commandPalette": [
@@ -278,6 +288,10 @@
         },
         {
           "command": "crumbs.filter.prepare.or-not",
+          "when": "false"
+        },
+        {
+          "command": "crumbs.column.apply",
           "when": "false"
         }
       ],

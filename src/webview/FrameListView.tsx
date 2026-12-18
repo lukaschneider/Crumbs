@@ -1,4 +1,5 @@
 import {
+  ColumnApiModule,
   ColumnAutoSizeModule,
   InfiniteRowModelModule,
   RowApiModule,
@@ -6,6 +7,7 @@ import {
   RowStyleModule,
   ScrollApiModule,
   themeQuartz,
+  TooltipModule,
   ValidationModule,
   type GridApi,
   type IDatasource,
@@ -37,6 +39,8 @@ const modules = [
   RowSelectionModule,
   ScrollApiModule,
   ColumnAutoSizeModule,
+  ColumnApiModule,
+  TooltipModule,
   ...(process.env.NODE_ENV === "production" ? [] : [ValidationModule]),
 ];
 const theme = themeQuartz.withParams({
@@ -135,6 +139,24 @@ const rowStyles = `
 .frame-list-grid .ag-row > :is(.ag-grid-pinned-left-cells, .ag-grid-pinned-right-cells) > .ag-grid-container-wrapper {
   background: transparent;
 }
+/* Session-only columns added from the frame tree read as temporary. */
+.frame-list-grid .ag-header-cell.temporary-column {
+  font-style: italic;
+}
+.frame-list-grid .ag-header-cell.temporary-column .ag-header-cell-text {
+  opacity: 0.65;
+}
+/* Tooltips should read like native VS Code hovers, not AG Grid popups. */
+.frame-list-grid .ag-tooltip {
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-contrastBorder, transparent));
+  border-radius: 3px;
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+  padding: 4px 8px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+}
 `;
 
 export function FrameListView({ rpc }: { rpc: Rpc }) {
@@ -143,6 +165,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   const [filter, setFilter] = useState<FilterState | null>(null);
   const filterRef = useRef(filter);
   const [api, setApi] = useState<GridApi<GridRow> | null>(null);
+  const initRef = useRef<InitResponse | null>(null);
+  // Latest user column arrangement, keyed by header name so it survives any
+  // grid remount (resets, error recovery, empty-result cycles).
+  const columnOrder = useRef<string[] | null>(null);
+  // Auto-size once per grid instance; a re-fired firstDataRendered (e.g. on
+  // filter changes) must not wipe manually resized widths.
+  const autoSizedApi = useRef<GridApi<GridRow> | null>(null);
   const [ready, setReady] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [selecting, setSelecting] = useState(false);
@@ -164,11 +193,35 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     setAttempt((previous) => previous + 1);
     setError(null);
   }, []);
+  useEffect(() => {
+    initRef.current = init;
+  }, [init]);
+  // Capture the arrangement on user column actions so any later remount can
+  // restore it. A destroying grid must never break the triggering interaction.
+  const captureColumnOrder = useCallback((grid: GridApi<GridRow>) => {
+    const headers = initRef.current?.columnHeaders ?? [];
+    if (grid.isDestroyed()) {
+      return;
+    }
+    try {
+      columnOrder.current = grid
+        .getColumnState()
+        .map((state) => headers[Number(state.colId)])
+        .filter((header): header is string => Boolean(header));
+    } catch {
+      // Ignore: the arrangement simply is not captured this time.
+    }
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retrying must reinitialize the same RPC connection.
   useEffect(() => {
     let active = true;
     rpc.addMethod("filter", acceptFilter);
     rpc.addMethod("profileChanged", () => {
+      if (active) {
+        resetLocal();
+      }
+    });
+    rpc.addMethod("columnsChanged", () => {
       if (active) {
         resetLocal();
       }
@@ -191,23 +244,58 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
       active = false;
       rpc.removeMethod("filter");
       rpc.removeMethod("profileChanged");
+      rpc.removeMethod("columnsChanged");
     };
   }, [rpc, attempt, acceptFilter, resetLocal]);
+  // Column defs only change when the grid or the column set changes. Filter
+  // changes must not re-set them, or the user's arrangement would reset.
+  useEffect(() => {
+    if (!api || api.isDestroyed() || !init) {
+      return;
+    }
+    // Render columns directly in the restored order: setting default-order
+    // defs and reordering afterwards would visibly jump.
+    const order = columnOrder.current;
+    let indices = init.columnHeaders.map((_, index) => index);
+    if (order) {
+      const indexByHeader = new Map(
+        init.columnHeaders.map((header, index) => [header, index] as const),
+      );
+      const saved = order
+        .map((header) => indexByHeader.get(header))
+        .filter((index): index is number => index !== undefined);
+      const savedSet = new Set(saved);
+      // Columns without a saved position (new profile columns, additions)
+      // follow the restored ones in their default relative order.
+      indices = [...saved, ...indices.filter((index) => !savedSet.has(index))];
+    }
+    api.setGridOption(
+      "columnDefs",
+      indices.map((index) => {
+        const header = init.columnHeaders[index];
+        const temporary =
+          index >= init.columnHeaders.length - init.temporaryColumns;
+        return {
+          headerName: header,
+          colId: String(index),
+          sortable: false,
+          valueGetter: ({ data }) => data?.values[index],
+          ...(temporary
+            ? {
+                headerClass: "temporary-column",
+                headerTooltip: "Temporary — lost when this pane closes",
+              }
+            : {}),
+        };
+      }),
+    );
+  }, [api, init]);
   useEffect(() => {
     if (!api || api.isDestroyed() || !init || !filter || !filter.numRows) {
       return;
     }
     let active = true;
     setReady(false);
-    api.setGridOption(
-      "columnDefs",
-      init.columnHeaders.map((header, index) => ({
-        headerName: header,
-        colId: String(index),
-        sortable: false,
-        valueGetter: ({ data }) => data?.values[index],
-      })),
-    );
     const source: IDatasource = {
       rowCount: filter.numRows,
       getRows: async (params) => {
@@ -461,13 +549,27 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                     );
                   }
                 }}
-                onFirstDataRendered={(event) => event.api.autoSizeAllColumns()}
+                onFirstDataRendered={(event) => {
+                  if (autoSizedApi.current !== event.api) {
+                    autoSizedApi.current = event.api;
+                    event.api.autoSizeAllColumns();
+                  }
+                }}
+                onColumnMoved={(event) => captureColumnOrder(event.api)}
+                onColumnPinned={(event) => captureColumnOrder(event.api)}
+                onColumnVisible={(event) => captureColumnOrder(event.api)}
+                onColumnResized={(event) => {
+                  if (event.finished) {
+                    captureColumnOrder(event.api);
+                  }
+                }}
                 onGridReady={(event) => setApi(event.api)}
                 rowHeight={30}
                 rowModelType="infinite"
                 rowSelection={rowSelection}
                 suppressDragLeaveHidesColumns
                 theme={theme}
+                tooltipShowDelay={500}
               />
             </div>
           </>

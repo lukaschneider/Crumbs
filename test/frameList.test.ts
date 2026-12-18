@@ -1,3 +1,4 @@
+/** biome-ignore-all lint/style/useNamingConvention: Mocks mirror sharkd's snake_case wire format. */
 import { describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { JSONRPCClient } from "json-rpc-2.0";
@@ -59,11 +60,22 @@ function editor(
     load: vi.fn(async () => ({
       client: { request },
       analyse: { frames: 10 },
-      info: { columns: [{ name: "Number", format: "%m" }] },
+      info: {
+        columns: [
+          { name: "Number", format: "%m" },
+          { name: "Time", format: "%t" },
+          { name: "Source", format: "%s" },
+        ],
+      },
       status: {
         frames: 10,
         duration: 0,
         columns: ["Number", "Time", "Source"],
+        column_info: [
+          { title: "Number", format: "%m", visible: true, display: "R" },
+          { title: "Time", format: "%t", visible: true, display: "R" },
+          { title: "Source", format: "%s", visible: true, display: "R" },
+        ],
       },
     })),
     filters: {
@@ -135,6 +147,41 @@ describe("frame list RPC", () => {
     });
     await prepare?.(item);
     expect(fromTree).toHaveBeenCalledTimes(1);
+    subscriptions.forEach((disposable) => {
+      disposable.dispose();
+    });
+  });
+  it("applies a tree field as a column on the active pane", async () => {
+    const { rpc, selection, panel } = editor(
+      vi.fn().mockResolvedValue({
+        tree: [{ l: "Port", f: "udp.srcport == 53", fn: "udp.srcport" }],
+      }),
+    );
+    const subscriptions: vscode.Disposable[] = [];
+    new FrameTreeProvider(
+      { subscriptions } as vscode.ExtensionContext,
+      selection,
+    );
+    await rpc.request("focus", { frameId: 1, reveal: false });
+    const options = window.createTreeView.mock.calls.at(-1)?.[1] as {
+      treeDataProvider: FrameTreeDataProvider;
+    };
+    const item = options.treeDataProvider.getChildren()[0];
+    const calls = commands.registerCommand.mock.calls as unknown as [
+      string,
+      (item: FrameTreeItem) => Promise<void>,
+    ][];
+    const applyColumn = calls.find(
+      ([name]) => name === "crumbs.column.apply",
+    )?.[1];
+    expect(applyColumn).toBeDefined();
+    await applyColumn?.(item);
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+    });
     subscriptions.forEach((disposable) => {
       disposable.dispose();
     });
@@ -330,6 +377,65 @@ describe("frame list RPC", () => {
       filterState: { filter: "" },
     });
   });
+  it("adds a session column and reloads with explicit column fields", async () => {
+    const { rpc, request, panel, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+      temporaryColumns: 1,
+    });
+    await rpc.request("frames", { startIndex: 0, endIndex: 100 });
+    expect(request).toHaveBeenLastCalledWith("frames", {
+      limit: 100,
+      column0: 0,
+      column1: 1,
+      column2: 2,
+      column3: "udp.srcport:0",
+    });
+  });
+  it("ignores duplicate column additions", async () => {
+    const { rpc, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await list.addColumn("udp.srcport");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+      temporaryColumns: 1,
+    });
+  });
+  it("titles added columns with the readable field name from sharkd", async () => {
+    const { rpc, request, list } = editor(
+      vi.fn(async (method: string) =>
+        method === "complete"
+          ? { field: [{ f: "udp.srcport", t: 5, n: "Source Port" }] }
+          : [],
+      ),
+    );
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    expect(request).toHaveBeenCalledWith("complete", {
+      field: "udp.srcport",
+    });
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnHeaders: ["Number", "Time", "Source", "Source Port"],
+    });
+  });
+  it("falls back to the field reference when no readable name exists", async () => {
+    const { rpc, list } = editor(
+      vi.fn(async (method: string) =>
+        method === "complete" ? { field: [] } : [],
+      ),
+    );
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+    });
+  });
   it("does not restart when the chosen profile is already active", async () => {
     const { rpc, session, panel } = editor();
     session.profile = "Classic";
@@ -357,6 +463,7 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toEqual({
       numRows: 10,
       columnHeaders: ["Number", "Time", "Source"],
+      temporaryColumns: 0,
       colorCoding: true,
       profile: "",
       filterState: { filter: "", revision: 0, numRows: 10 },

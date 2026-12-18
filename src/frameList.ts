@@ -6,6 +6,7 @@ import {
 } from "json-rpc-2.0";
 import * as vscode from "vscode";
 import type CaptureSession from "./captureSession";
+import { buildColumns, type AddedColumn } from "./columnSetup";
 import { framePage } from "./framePaging";
 import type { FrameSelection } from "./frameSelection";
 import type {
@@ -34,6 +35,8 @@ export default class FrameList {
   #initialized?: Promise<Omit<InitResponse, "filterState" | "history">>;
   #filter: FilterState = { filter: "", revision: 0, numRows: 0 };
   #applying = 0;
+  #addedColumns: AddedColumn[] = [];
+  #columnFields: Record<`column${number}`, string | number> = {};
   #disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -134,6 +137,7 @@ export default class FrameList {
         try {
           frames = await client.request("frames", {
             ...page,
+            ...this.#columnFields,
             ...(filter.filter ? { filter: filter.filter } : {}),
           });
         } catch (error) {
@@ -243,6 +247,45 @@ export default class FrameList {
     return { selected: true, profile, changed };
   }
 
+  /**
+   * Append a custom column to this pane's frame list. Spike semantics:
+   * session-only — the column lasts until the pane is closed and survives
+   * retries and profile switches within the pane. The webview is notified
+   * so it reloads the grid with the new column set. Adding the same field
+   * twice is a no-op.
+   *
+   * The column title is the readable field name from sharkd's field
+   * registry (the same names Wireshark's GUI uses), falling back to the
+   * field reference itself.
+   */
+  async addColumn(field: string) {
+    if (
+      this.#disposed ||
+      this.#addedColumns.some((column) => column.field === field)
+    ) {
+      return;
+    }
+    let title = field;
+    try {
+      const { client } = await this.session.load();
+      const response = await client.request("complete", { field });
+      title = response.field?.find((entry) => entry.f === field)?.n ?? field;
+    } catch (error) {
+      this.session.reportError(error);
+    }
+    // Re-check after the await: the pane may have closed or the field may
+    // have been added concurrently in the meantime.
+    if (
+      this.#disposed ||
+      this.#addedColumns.some((column) => column.field === field)
+    ) {
+      return;
+    }
+    this.#addedColumns.push({ title, field });
+    this.#initialized = undefined;
+    this.#rpc.notify("columnsChanged", undefined);
+  }
+
   async filterFromTree(
     expression: string,
     mode: FilterMode,
@@ -298,6 +341,7 @@ export default class FrameList {
       revision: this.#filter.revision + 1,
     };
     this.#initialized = undefined;
+    this.#columnFields = {};
     this.#pendingFrame = undefined;
     this.#frame = undefined;
     this.#frameId = undefined;
@@ -315,14 +359,17 @@ export default class FrameList {
         },
         async () => {
           try {
-            const { analyse, status } = await this.session.load();
+            const { analyse, info, status } = await this.session.load();
             const config = vscode.workspace.getConfiguration(
               "crumbs.frameList",
               this.session.uri,
             );
+            const columns = buildColumns(info, status, this.#addedColumns);
+            this.#columnFields = columns.fields;
             return {
               numRows: analyse.frames,
-              columnHeaders: status.columns ?? [],
+              columnHeaders: columns.headers,
+              temporaryColumns: this.#addedColumns.length,
               colorCoding: config.get("colorCoding", true),
               profile: this.session.profile,
             };

@@ -1,4 +1,20 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+async function dragColumnBefore(page: Page, fromName: string, toName: string) {
+  const from = await page
+    .getByRole("columnheader", { name: fromName })
+    .boundingBox();
+  const to = await page
+    .getByRole("columnheader", { name: toName })
+    .boundingBox();
+  if (!from || !to) {
+    throw new Error("column headers not visible");
+  }
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 4, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
 
 declare global {
   interface Window {
@@ -39,6 +55,7 @@ test.beforeEach(async ({ page }) => {
     window.crumbsResetCount = 0;
     let retried = false;
     let profile = "";
+    let extraColumn = false;
     let applied = "";
     let revision = 0;
     let history = ["dns", "tcp.port == 80"];
@@ -114,7 +131,11 @@ test.beforeEach(async ({ page }) => {
                       numRows,
                     },
                     history,
-                    columnHeaders: ["Number", "tcp.port", "Time"],
+                    columnHeaders:
+                      extraColumn || scenario === "temporary-column"
+                        ? ["Number", "tcp.port", "Time", "Source Port"]
+                        : ["Number", "tcp.port", "Time"],
+                    temporaryColumns: scenario === "temporary-column" ? 1 : 0,
                     colorCoding: !new URLSearchParams(location.search).has(
                       "no-colors",
                     ),
@@ -158,9 +179,16 @@ test.beforeEach(async ({ page }) => {
                       ]
                     : []),
                 ]
-            ).filter(
-              (row) => !applied || (applied.includes("443") && row.num === 10),
-            ),
+            )
+              .filter(
+                (row) =>
+                  !applied || (applied.includes("443") && row.num === 10),
+              )
+              .map((row) =>
+                extraColumn || scenario === "temporary-column"
+                  ? { ...row, c: [...row.c, "53"] }
+                  : row,
+              ),
           };
         } else if (message.method === "validateFilter") {
           const filter = message.params?.filter ?? "";
@@ -244,6 +272,10 @@ test.beforeEach(async ({ page }) => {
           } else {
             const changed = profile !== "Classic";
             profile = "Classic";
+            if (scenario === "reorder") {
+              // Emulate a profile with an additional column.
+              extraColumn = true;
+            }
             if (changed) {
               retried = true;
               window.crumbsResetCount++;
@@ -908,6 +940,103 @@ test("the footer shows the capture profile and applies a new one", async ({
   ).toBeVisible();
   await expect(page.getByText("001", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.crumbsResetCount)).toBe(1);
+});
+
+test("temporary columns render italic with a tooltip and no grid errors", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=temporary-column");
+  const header = page.getByRole("columnheader", { name: "Source Port" });
+  await expect(header).toBeVisible();
+  await expect(header).toHaveClass(/temporary-column/);
+  // The header tooltip must not raise AG Grid module errors.
+  await expect(page.getByText("AG Grid found")).toHaveCount(0);
+  await header.hover();
+  await expect(page.locator(".ag-tooltip")).toContainText(
+    "Temporary — lost when this pane closes",
+  );
+});
+
+test("keeps the user's column order across reloads and appends new columns last", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const headers = page.getByRole("columnheader");
+  await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
+  // Drag "Time" in front of "Number".
+  await dragColumnBefore(page, "Time", "Number");
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  // Applying a filter must not disturb the arrangement either.
+  const filterInput = page.getByRole("combobox", { name: "Display filter" });
+  await filterInput.fill("tcp.port == 443");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Filter active")).toBeVisible();
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  await filterInput.fill("");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("No display filter")).toBeVisible();
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  // A profile change rebuilds the grid and adds a column: the arrangement
+  // survives and the new column is appended last.
+  await page.getByRole("button", { name: "Default", exact: true }).click();
+  await expect(headers).toHaveText([
+    "Time",
+    "Number",
+    "tcp.port",
+    "Source Port",
+  ]);
+});
+
+test("keeps the column order when a filter empties and refills the grid", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const headers = page.getByRole("columnheader");
+  await dragColumnBefore(page, "Time", "Number");
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  // A filter without matches replaces the grid with an empty state...
+  const filterInput = page.getByRole("combobox", { name: "Display filter" });
+  await filterInput.fill("dns");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toHaveCount(0);
+  // ...and clearing it mounts a fresh grid, which must restore the order.
+  await filterInput.fill("");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toBeVisible();
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+});
+
+test("keeps manually resized column widths across filter changes", async ({
+  page,
+}) => {
+  await page.goto("/list");
+  const header = page.getByRole("columnheader", { name: "Number" });
+  const before = await header.boundingBox();
+  const handle = await header.locator(".ag-header-cell-resize").boundingBox();
+  if (!before || !handle) {
+    throw new Error("column header not visible");
+  }
+  // Drag the resize handle 60px to the right.
+  await page.mouse.move(
+    handle.x + handle.width / 2,
+    handle.y + handle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 60, handle.y + handle.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  const resized = await header.boundingBox();
+  if (!resized || resized.width <= before.width + 30) {
+    throw new Error("column did not resize");
+  }
+  // Applying a filter must not snap the width back to auto-sized.
+  const filterInput = page.getByRole("combobox", { name: "Display filter" });
+  await filterInput.fill("tcp.port == 443");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Filter active")).toBeVisible();
+  const after = await header.boundingBox();
+  expect(Math.abs((after?.width ?? 0) - resized.width)).toBeLessThan(2);
 });
 
 test("paging failures replace the grid with recovery guidance", async ({

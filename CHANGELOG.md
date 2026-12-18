@@ -7,6 +7,7 @@ All notable changes to Crumbs will be documented here.
 ### Added
 
 - Wireshark profile picker: **Crumbs: Select Wireshark Profile** command, a profile button in the frame list footer, and a **Choose profile** action on profile errors. Accepting a profile applies it to the active pane only and restarts it once; an item's star button changes the default profile (`crumbs.profile`) while keeping the picker open. Profiles are discovered with the new `crumbs.tshark` setting via `tshark -G profiles` on newer Wireshark versions, or by scanning the personal profiles folder on older ones.
+- **Apply as Column**: right-click a field in the frame tree to append it as a column to the active pane's frame list. Columns are titled with the readable field name from Wireshark's field registry and marked as temporary (italic, with a tooltip); they last until the pane is closed. Your column arrangement survives reloads, profile changes, and filters without matches.
 
 ### Changed
 

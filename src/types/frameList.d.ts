@@ -8,6 +8,8 @@ import type {
 export interface InitResponse {
   numRows: number;
   columnHeaders: string[];
+  /** Number of trailing headers that are session-only additions. */
+  temporaryColumns: number;
   colorCoding: boolean;
   profile: string;
   filterState: FilterState;
@@ -57,4 +59,5 @@ export type FrameListWebviewMethods = {
   prepareFilter: (params: { filter: string }) => void;
   history: (items: string[]) => void;
   profileChanged: (params: { profile: string }) => void;
+  columnsChanged: () => void;
 };
