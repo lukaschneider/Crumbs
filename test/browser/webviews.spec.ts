@@ -28,6 +28,9 @@ declare global {
         text?: string;
         revision?: number;
         key?: string;
+        frame?: number;
+        mode?: string;
+        operation?: string;
       };
     }[];
     acquireVsCodeApi: () => {
@@ -42,6 +45,9 @@ declare global {
           startIndex?: number;
           endIndex?: number;
           key?: string;
+          frame?: number;
+          mode?: string;
+          operation?: string;
         };
       }) => void;
     };
@@ -64,15 +70,24 @@ test.beforeEach(async ({ page }) => {
     // Emulate the extension's per-pane column overrides: profile columns are
     // hidden by key, temporary columns removed outright.
     const columns = [
-      { key: "number", header: "Number", kind: "profile" },
-      { key: "port", header: "tcp.port", kind: "profile" },
-      { key: "time", header: "Time", kind: "profile" },
+      { key: "number", header: "Number", kind: "profile", filterable: true },
+      { key: "port", header: "tcp.port", kind: "profile", filterable: true },
+      { key: "time", header: "Time", kind: "profile", filterable: true },
     ];
     if (scenario === "temporary-column") {
       columns.push({
         key: "srcport",
         header: "Source Port",
         kind: "temporary",
+        filterable: true,
+      });
+    }
+    if (scenario === "info-column") {
+      columns.push({
+        key: "%i",
+        header: "Info",
+        kind: "profile",
+        filterable: false,
       });
     }
     const hidden: string[] = [];
@@ -195,10 +210,19 @@ test.beforeEach(async ({ page }) => {
                     : []),
                 ]
             )
-              .filter(
-                (row) =>
-                  !applied || (applied.includes("443") && row.num === 10),
-              )
+              .filter((row) => {
+                if (!applied) {
+                  return true;
+                }
+                const number = /^frame\.number == (\d+)$/.exec(applied);
+                if (number) {
+                  return row.num === Number(number[1]);
+                }
+                return (
+                  (applied.includes("443") && row.num === 10) ||
+                  row.c.includes(applied)
+                );
+              })
               .map((row) => {
                 // One value per column; hidden columns drop their value.
                 const values = [...row.c];
@@ -304,6 +328,7 @@ test.beforeEach(async ({ page }) => {
                 key: "srcport",
                 header: "Source Port",
                 kind: "profile",
+                filterable: true,
               });
             }
             if (changed) {
@@ -357,6 +382,43 @@ test.beforeEach(async ({ page }) => {
               ),
             0,
           );
+          result = null;
+        } else if (message.method === "filterFromCell") {
+          // Emulate the host: resolve the cell against the frame's protocol
+          // tree (mocked per column key), then apply or prepare the expression.
+          const key = message.params?.key ?? "";
+          const frame = message.params?.frame ?? 0;
+          const expressions: Record<string, string> = {
+            number: `frame.number == ${frame}`,
+            port: "tcp.port == 53",
+            srcport: "udp.srcport == 53",
+          };
+          const value = expressions[key] ?? "";
+          if (message.params?.mode === "apply") {
+            applied = value;
+            revision++;
+            window.postMessage(
+              {
+                jsonrpc: "2.0",
+                method: "filter",
+                params: {
+                  filter: applied,
+                  revision,
+                  numRows: applied ? 1 : numRows,
+                },
+              },
+              "*",
+            );
+          } else {
+            window.postMessage(
+              {
+                jsonrpc: "2.0",
+                method: "prepareFilter",
+                params: { filter: value },
+              },
+              "*",
+            );
+          }
           result = null;
         }
         setTimeout(
@@ -1097,6 +1159,130 @@ test("the header context menu supports keyboard navigation and Escape", async ({
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(headers).toHaveText(["Number", "Time"]);
+});
+
+test("cell context menu applies and prepares filters from the clicked value", async ({
+  page,
+}) => {
+  await page.goto("/list");
+  const cell = page.locator('[row-index="0"] [role="gridcell"][col-id="0"]');
+  await cell.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await expect(
+    menu.getByRole("menuitem", { name: "Apply as filter" }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("menuitem", { name: "Prepare as filter" }),
+  ).toBeVisible();
+  // Hovering opens the submenu with the tree view's six operations.
+  await menu.getByRole("menuitem", { name: "Apply as filter" }).hover();
+  const submenu = page.getByRole("menu", { name: "Apply as filter" });
+  await expect(submenu).toBeVisible();
+  await expect(submenu.getByRole("menuitem")).toHaveText([
+    "Selected",
+    "Not selected",
+    "…and selected",
+    "…or selected",
+    "…and not selected",
+    "…or not selected",
+  ]);
+  await submenu
+    .getByRole("menuitem", { name: "Selected", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.crumbsMessages
+            .filter((m) => m.method === "filterFromCell")
+            .at(-1)?.params,
+      ),
+    )
+    .toEqual({
+      key: "number",
+      frame: 10,
+      mode: "apply",
+      operation: "selected",
+    });
+  await expect(page.getByText("1 of 2 packets · Filter active")).toBeVisible();
+  // Prepare fills the filter input instead of applying.
+  const input = page.getByRole("combobox", { name: "Display filter" });
+  await input.fill("");
+  await input.press("Enter");
+  await expect(page.getByText("2 of 2 packets", { exact: true })).toBeVisible();
+  await cell.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Prepare as filter" }).hover();
+  const prepare = page.getByRole("menu", { name: "Prepare as filter" });
+  await expect(prepare).toBeVisible();
+  await prepare.getByRole("menuitem", { name: "…and selected" }).click();
+  await expect(input).toHaveValue("frame.number == 10");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.crumbsMessages
+            .filter((m) => m.method === "filterFromCell")
+            .at(-1)?.params,
+      ),
+    )
+    .toMatchObject({ mode: "prepare", operation: "and" });
+});
+
+test("the cell menu submenus support keyboard navigation", async ({ page }) => {
+  await page.goto("/list");
+  const cell = page.locator('[row-index="0"] [role="gridcell"][col-id="0"]');
+  await cell.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const submenu = page.getByRole("menu", { name: "Apply as filter" });
+  await expect(submenu).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.crumbsMessages
+            .filter((m) => m.method === "filterFromCell")
+            .at(-1)?.params,
+      ),
+    )
+    .toMatchObject({ operation: "not" });
+  // ArrowLeft closes the flyout back to the parent level.
+  await cell.click({ button: "right" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByRole("menu", { name: "Apply as filter" }),
+  ).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("menu", { name: "Apply as filter" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("menu")).toBeVisible();
+});
+
+test("the cell menu disables filter options for unfilterable columns", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=info-column");
+  // The mock's Info column is not filterable.
+  await page
+    .locator('[row-index="0"] [role="gridcell"][col-id="3"]')
+    .click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const apply = menu.getByRole("menuitem", { name: "Apply as filter" });
+  await expect(apply).toHaveAttribute("aria-disabled", "true");
+  await apply.hover();
+  await expect(page.getByRole("menu", { name: "Apply as filter" })).toHaveCount(
+    0,
+  );
 });
 
 test("hiding and resetting columns preserves the user's arrangement", async ({

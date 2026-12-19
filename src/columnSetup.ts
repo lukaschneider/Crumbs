@@ -1,5 +1,6 @@
 import type { InfoResponse, StatusResponse } from "./types/sharkd";
 import type { ColumnMeta } from "./types/frameList";
+import { isFilterable } from "./cellFilter";
 
 export interface AddedColumn {
   title: string;
@@ -47,14 +48,16 @@ export function buildColumns(
   const consistent = profileColumns.length === profileHeaders.length;
   const profile: ColumnMeta[] = profileHeaders.map((header, index) => {
     const format = consistent ? profileColumns[index]?.format : undefined;
+    const key = format
+      ? format.startsWith("%Cus:")
+        ? format.slice("%Cus:".length)
+        : format
+      : "";
     return {
-      key: format
-        ? format.startsWith("%Cus:")
-          ? format.slice("%Cus:".length)
-          : format
-        : "",
+      key,
       header,
       kind: "profile",
+      filterable: isFilterable(key),
     };
   });
   const isHidden = (column: ColumnMeta) =>
@@ -66,6 +69,7 @@ export function buildColumns(
       key: column.field,
       header: column.title,
       kind: "temporary" as const,
+      filterable: isFilterable(column.field),
     })),
   ];
   if (added.length === 0 && removed.length === 0) {

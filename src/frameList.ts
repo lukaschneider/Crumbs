@@ -15,7 +15,7 @@ import type {
   InitResponse,
   ProfileSelection,
 } from "./types/frameList";
-import type { FrameResponse, FramesResponse } from "./types/sharkd";
+import type { FrameResponse, FramesResponse, TreeNode } from "./types/sharkd";
 import { webviewHtml } from "./webviewHtml";
 import type { FilterHistory } from "./filterHistory";
 import type {
@@ -24,12 +24,14 @@ import type {
   FilterState,
 } from "./types/displayFilter";
 import { combineFilter } from "./filterSyntax";
+import { isFilterable, resolveCellFilter } from "./cellFilter";
 import { selectProfile } from "./profilePicker";
 
 export default class FrameList {
   #rpc: TypedJSONRPCServerAndClient<FrameListMethods, FrameListWebviewMethods>;
   #frame?: FrameResponse;
   #frameId?: number;
+  #cellTree?: { id: number; tree: TreeNode[] };
   #pendingFrame?: { id: number; promise: Promise<FrameResponse> };
   #disposed = false;
   #initialized?: Promise<Omit<InitResponse, "filterState" | "history">>;
@@ -140,6 +142,25 @@ export default class FrameList {
       this.#initialized = undefined;
       this.#rpc.notify("columnsChanged", undefined);
     });
+    this.#rpc.addMethod(
+      "filterFromCell",
+      async ({ key, frame, mode, operation }) => {
+        try {
+          if (!Number.isSafeInteger(frame) || frame < 1) {
+            throw new Error("Invalid frame number");
+          }
+          const expression = await this.#cellExpression(key, frame);
+          await this.filterFromTree(expression, mode, operation);
+        } catch (error) {
+          // Same error surface as the tree view commands.
+          void vscode.window.showErrorMessage(
+            `Couldn’t ${mode} display filter: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      },
+    );
     this.#rpc.addMethod("openSettings", async ({ setting }) => {
       const allowed = ["sharkd", "profile"];
       const query = allowed.includes(setting) ? `crumbs.${setting}` : "crumbs";
@@ -345,6 +366,47 @@ export default class FrameList {
     }
   }
 
+  /**
+   * Resolve a display filter from a frame-list cell against the frame's
+   * protocol tree. sharkd builds tree node expressions with the same
+   * function Wireshark's GUI uses for "Apply as Filter", so the raw field
+   * value is filtered even when the column shows a resolved or formatted
+   * display (MAC vendor names, hostnames, rounded times).
+   */
+  async #cellExpression(key: string, frameId: number): Promise<string> {
+    if (!isFilterable(key)) {
+      throw new Error("This column cannot be filtered");
+    }
+    const expression = resolveCellFilter(await this.#frameTree(frameId), key);
+    if (!expression) {
+      throw new Error(`Frame ${frameId} has no field matching this column`);
+    }
+    return expression;
+  }
+
+  /**
+   * The protocol tree for a frame, reusing the selected frame's tree or the
+   * last cell-filter lookup before asking sharkd. A frame's tree does not
+   * change with the display filter, so the lookup survives filter changes
+   * and is only dropped on reset.
+   */
+  async #frameTree(frameId: number): Promise<TreeNode[]> {
+    if (this.#frameId === frameId && this.#frame?.tree) {
+      return this.#frame.tree;
+    }
+    if (this.#cellTree?.id === frameId) {
+      return this.#cellTree.tree;
+    }
+    const { client } = await this.session.load();
+    const frame = await client.request("frame", {
+      frame: frameId,
+      proto: true,
+    });
+    const tree = frame.tree ?? [];
+    this.#cellTree = { id: frameId, tree };
+    return tree;
+  }
+
   async #applyFilter(text: string) {
     const attempt = ++this.#applying;
     const filter = text.trim();
@@ -386,6 +448,7 @@ export default class FrameList {
     this.#pendingFrame = undefined;
     this.#frame = undefined;
     this.#frameId = undefined;
+    this.#cellTree = undefined;
     if (this.panel.active) {
       this.selection.activate(this);
     }

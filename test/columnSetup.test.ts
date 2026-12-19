@@ -23,9 +23,9 @@ const status = {
 } as StatusResponse;
 
 const profileColumns = [
-  { key: "%m", header: "No.", kind: "profile" },
-  { key: "%t", header: "Time", kind: "profile" },
-  { key: "%i", header: "Info", kind: "profile" },
+  { key: "%m", header: "No.", kind: "profile", filterable: true },
+  { key: "%t", header: "Time", kind: "profile", filterable: true },
+  { key: "%i", header: "Info", kind: "profile", filterable: false },
 ];
 
 describe("buildColumns", () => {
@@ -45,7 +45,12 @@ describe("buildColumns", () => {
     ).toEqual({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
       fields: { column0: 0, column1: 1, column2: 2, column3: "udp.srcport:0" },
       hidden: 0,
@@ -72,9 +77,19 @@ describe("buildColumns", () => {
       ]),
     ).toEqual({
       columns: [
-        { key: "%m", header: "No.", kind: "profile" },
-        { key: "tcp.port:-1", header: "port", kind: "profile" },
-        { key: "dns.qry.name", header: "dns", kind: "temporary" },
+        { key: "%m", header: "No.", kind: "profile", filterable: true },
+        {
+          key: "tcp.port:-1",
+          header: "port",
+          kind: "profile",
+          filterable: true,
+        },
+        {
+          key: "dns.qry.name",
+          header: "dns",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
       fields: {
         column0: 0,
@@ -105,7 +120,12 @@ describe("buildColumns", () => {
       columns: [
         profileColumns[0],
         profileColumns[2],
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
       fields: { column0: 0, column1: 2, column2: "udp.srcport:0" },
       hidden: 1,
@@ -124,8 +144,8 @@ describe("buildColumns", () => {
     const plain = { frames: 10, duration: 0, columns: ["No.", "Time"] };
     expect(buildColumns(info, plain as StatusResponse, [])).toEqual({
       columns: [
-        { key: "", header: "No.", kind: "profile" },
-        { key: "", header: "Time", kind: "profile" },
+        { key: "", header: "No.", kind: "profile", filterable: false },
+        { key: "", header: "Time", kind: "profile", filterable: false },
       ],
       fields: {},
       hidden: 0,

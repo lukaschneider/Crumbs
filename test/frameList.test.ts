@@ -23,9 +23,9 @@ vi.mock("../src/profilePicker", async (importOriginal) => {
 
 // Column metadata the mock session's status reports: formats %m, %t, %s.
 const profileColumns = [
-  { key: "%m", header: "Number", kind: "profile" },
-  { key: "%t", header: "Time", kind: "profile" },
-  { key: "%s", header: "Source", kind: "profile" },
+  { key: "%m", header: "Number", kind: "profile", filterable: true },
+  { key: "%t", header: "Time", kind: "profile", filterable: true },
+  { key: "%s", header: "Source", kind: "profile", filterable: true },
 ];
 
 function editor(
@@ -73,6 +73,7 @@ function editor(
           { name: "Time", format: "%t" },
           { name: "Source", format: "%s" },
         ],
+        ftypes: ["FTYPE_STRING", "FTYPE_UINT16"],
       },
       status: {
         frames: 10,
@@ -189,7 +190,12 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
     });
     subscriptions.forEach((disposable) => {
@@ -397,7 +403,12 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
       hiddenColumns: 0,
     });
@@ -418,7 +429,12 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
       hiddenColumns: 0,
     });
@@ -439,7 +455,12 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "Source Port", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "Source Port",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
     });
   });
@@ -454,7 +475,12 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [
         ...profileColumns,
-        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
       ],
     });
   });
@@ -555,6 +581,181 @@ describe("frame list RPC", () => {
       columns: [profileColumns[2]],
       hiddenColumns: 2,
     });
+  });
+  // A tree shaped like real sharkd output for an Ethernet/IPv4/UDP frame.
+  const cellTree = [
+    { l: "Frame 1: 42 bytes", t: "proto", f: "frame", fn: "frame" },
+    { l: "Frame Number: 1", f: "frame.number == 1", fn: "frame.number" },
+    { l: "Ethernet II", t: "proto", f: "eth", fn: "eth" },
+    {
+      l: "Destination: CIMSYS_33:44:55 (00:11:22:33:44:55)",
+      f: "eth.dst == 00:11:22:33:44:55",
+      fn: "eth.dst",
+    },
+    {
+      l: "Source: 66:77:88:99:aa:bb (66:77:88:99:aa:bb)",
+      f: "eth.src == 66:77:88:99:aa:bb",
+      fn: "eth.src",
+    },
+    { l: "Internet Protocol Version 4", t: "proto", f: "ip", fn: "ip" },
+    {
+      l: "Source Address: 192.0.2.1",
+      f: "ip.src == 192.0.2.1",
+      fn: "ip.src",
+    },
+    { l: "User Datagram Protocol", t: "proto", f: "udp", fn: "udp" },
+    {
+      l: "Source Port: 1234",
+      f: "udp.srcport == 1234",
+      fn: "udp.srcport",
+    },
+  ];
+  const cellRequest = (tree: unknown = cellTree) =>
+    vi.fn(async (method: string) => (method === "frame" ? { tree } : []));
+
+  it("applies a filter resolved from the frame's protocol tree", async () => {
+    const { rpc, request, session } = editor(cellRequest());
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "%s",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    // The Source column resolves to the highest-layer address in the tree.
+    expect(request).toHaveBeenCalledWith("frame", { frame: 1, proto: true });
+    expect(session.filters.validate).toHaveBeenCalledWith(
+      "ip.src == 192.0.2.1",
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      filterState: { filter: "ip.src == 192.0.2.1", numRows: 3 },
+    });
+    // A second lookup on the same frame reuses the cached tree.
+    await rpc.request("filterFromCell", {
+      key: "%m",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(
+      request.mock.calls.filter(([method]) => method === "frame"),
+    ).toHaveLength(1);
+  });
+  it("filters by the raw value behind resolved column displays", async () => {
+    const { rpc, session } = editor(cellRequest());
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "%hd",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    // The cell shows the vendor-resolved name; the tree expression carries
+    // the raw address.
+    expect(session.filters.validate).toHaveBeenCalledWith(
+      "eth.dst == 00:11:22:33:44:55",
+    );
+  });
+  it("filters the protocol column by the frame's highest-layer protocol", async () => {
+    const { rpc, session } = editor(cellRequest());
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "%p",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(session.filters.validate).toHaveBeenCalledWith("udp");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      filterState: { filter: "udp" },
+    });
+  });
+  it("prepares a cell filter combined with the current filter", async () => {
+    const { rpc, panel } = editor(cellRequest());
+    await rpc.request("init", undefined);
+    await rpc.request("applyFilter", { filter: "udp" });
+    await rpc.request("filterFromCell", {
+      key: "%m",
+      frame: 1,
+      mode: "prepare",
+      operation: "and",
+    });
+    expect(panel.reveal).toHaveBeenCalled();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "prepareFilter",
+        params: { filter: "(udp) && (frame.number == 1)" },
+      }),
+    );
+  });
+  it("resolves custom columns by field and occurrence", async () => {
+    const tree = [
+      {
+        l: "Source Port: 1234",
+        f: "udp.srcport == 1234",
+        fn: "udp.srcport",
+      },
+      { l: "Source Port: 53", f: "udp.srcport == 53", fn: "udp.srcport" },
+    ];
+    const { rpc, session } = editor(cellRequest(tree));
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "udp.srcport",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(session.filters.validate).toHaveBeenCalledWith(
+      "udp.srcport == 1234",
+    );
+    await rpc.request("filterFromCell", {
+      key: "udp.srcport:2",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(session.filters.validate).toHaveBeenCalledWith("udp.srcport == 53");
+  });
+  it("shows an error when the column is unfilterable or the frame has no matching field", async () => {
+    const { rpc, session } = editor(
+      cellRequest([{ l: "Frame 1", t: "proto", f: "frame", fn: "frame" }]),
+    );
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "%q",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("cannot be filtered"),
+    );
+    expect(session.filters.validate).not.toHaveBeenCalled();
+    // A filterable column whose field is absent from the frame's tree.
+    await rpc.request("filterFromCell", {
+      key: "%s",
+      frame: 1,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("no field matching this column"),
+    );
+    expect(session.filters.validate).not.toHaveBeenCalled();
+  });
+  it("rejects invalid frame numbers", async () => {
+    const { rpc, request } = editor(cellRequest());
+    await rpc.request("init", undefined);
+    await rpc.request("filterFromCell", {
+      key: "%m",
+      frame: 0,
+      mode: "apply",
+      operation: "selected",
+    });
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("Invalid frame number"),
+    );
+    expect(request).not.toHaveBeenCalledWith("frame", expect.anything());
   });
   it("does not restart when the chosen profile is already active", async () => {
     const { rpc, session, panel } = editor();

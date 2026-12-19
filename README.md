@@ -38,7 +38,9 @@ http.response.code == 418
 
 Use **↑/↓** to choose an autocomplete suggestion, **Tab** to insert it, and **Esc** to dismiss the list. Validation runs while typing; results change only when you apply a valid filter. To show all packets again, empty the field and press **Enter**.
 
-Right-click a protocol-tree field for **Apply as filter** or **Prepare as filter**. Both offer **Selected**, **Not selected**, and **AND / OR / AND NOT / OR NOT** combinations with the currently applied filter. Prepare fills the bar so you can edit before applying.
+Right-click a protocol-tree field — or a cell in the packet list — for **Apply as filter** or **Prepare as filter**. Both offer **Selected**, **Not selected**, and **AND / OR / AND NOT / OR NOT** combinations with the currently applied filter. Prepare fills the bar so you can edit before applying. Packet-list cells resolve against the frame's protocol tree, like Wireshark's own Apply as Filter: the Source column becomes `ip.src` (or `ipv6.src`/`eth.src`, per frame), Protocol filters by the frame's highest-layer protocol, and custom or added columns use their field reference. Filters always use the field's raw value, so formatted displays — MAC vendor names, resolved hostnames, rounded times — filter correctly.
+
+Cell filters have a few limits: the Info and port columns are not filterable, hardware address columns resolve Ethernet addresses only, and a Time column in "Time as specified" format always filters by `frame.time_relative` — Wireshark itself follows the time display format preference, which sharkd does not expose.
 
 The history button recalls your **20 most recently applied filters**. Choose one to edit, then press Enter to apply it. History stays local to your VS Code profile and is not included in Settings Sync. Observed-value suggestions come from a sample of the capture and packets you inspect, so they are not an exhaustive list of values.
 

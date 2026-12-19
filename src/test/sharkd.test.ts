@@ -3,6 +3,7 @@ import { Sharkd } from "../sharkd";
 import { framePage } from "../framePaging";
 import { resolveSharkdPath } from "../sharkdPath";
 import { CaptureFilters } from "../captureFilters";
+import { resolveCellFilter } from "../cellFilter";
 import { combineFilter } from "../filterSyntax";
 import type { TreeNode } from "../types/sharkd";
 
@@ -89,6 +90,27 @@ export async function testSharkd(file: string) {
       1,
     );
     assert.equal(await filters.count(combineFilter("", expression, "not")), 0);
+    // Cell filters resolve from the same tree: raw values behind resolved
+    // displays, the highest-layer address for source columns, and the
+    // highest-layer protocol name.
+    const tree = frame.tree ?? [];
+    const cellFilters: Record<string, string> = {
+      "%m": "frame.number == 1",
+      "%L": "frame.len == 42",
+      "%s": "ip.src == 192.0.2.1",
+      "%d": "ip.dst == 198.51.100.2",
+      "%hs": "eth.src == 66:77:88:99:aa:bb",
+      // The label shows the resolved vendor name; the filter is raw.
+      "%hd": "eth.dst == 00:11:22:33:44:55",
+      "%p": "udp",
+      "udp.srcport": "udp.srcport == 1234",
+    };
+    for (const [key, expected] of Object.entries(cellFilters)) {
+      const resolved = resolveCellFilter(tree, key);
+      assert.equal(resolved, expected, key);
+      assert.ok((await filters.count(resolved ?? "")) > 0, key);
+    }
+    assert.equal(resolveCellFilter(tree, "%i"), undefined);
     await assert.rejects(async () => client.request("frame", { frame: 99 }));
     const completion = await client.request("complete", { field: "tcp.srcp" });
     assert.ok(completion.field?.some((field) => field.f === "tcp.srcport"));

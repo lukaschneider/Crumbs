@@ -1,6 +1,8 @@
 import type * as sharkd from "./sharkd";
 import type {
   FilterCompletions,
+  FilterMode,
+  FilterOperation,
   FilterState,
   FilterValidation,
 } from "./displayFilter";
@@ -14,6 +16,11 @@ export interface ColumnMeta {
   key: string;
   header: string;
   kind: "profile" | "temporary";
+  /**
+   * Whether a cell in this column can build a display filter, resolved by
+   * the host from the frame's protocol tree.
+   */
+  filterable: boolean;
 }
 
 export interface InitResponse {
@@ -65,6 +72,12 @@ export type FrameListMethods = {
   filterHistory: (params: { remove?: string }) => string[];
   removeColumn: (params: { key: string }) => void;
   resetColumns: () => void;
+  filterFromCell: (params: {
+    key: string;
+    frame: number;
+    mode: FilterMode;
+    operation: FilterOperation;
+  }) => void;
 };
 
 export type FrameListWebviewMethods = {

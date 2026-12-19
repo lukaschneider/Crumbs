@@ -21,7 +21,7 @@ import type {
   FrameListWebviewMethods,
   InitResponse,
 } from "../types/frameList";
-import type { FilterState } from "../types/displayFilter";
+import type { FilterOperation, FilterState } from "../types/displayFilter";
 import { toGridRow, type GridRow } from "./frameListModel";
 import { EmptyState } from "./EmptyState";
 import { FilterBar } from "./FilterBar";
@@ -79,6 +79,15 @@ const navigationKeys: Record<string, string> = {
   k: "ArrowUp",
   l: "ArrowRight",
 };
+/** The tree view's filter operations, mirrored for frame-list cells. */
+const CELL_FILTER_OPERATIONS: { id: FilterOperation; label: string }[] = [
+  { id: "selected", label: "Selected" },
+  { id: "not", label: "Not selected" },
+  { id: "and", label: "…and selected" },
+  { id: "or", label: "…or selected" },
+  { id: "and-not", label: "…and not selected" },
+  { id: "or-not", label: "…or not selected" },
+];
 const getRowStyle = ({ data }: RowClassParams<GridRow>) => ({
   // Let CSS choose a complete foreground/background pair for each row state.
   // Reset absent values as AG Grid can reuse rows when loading another page.
@@ -182,6 +191,9 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     x: number;
     y: number;
     column: number;
+    kind: "header" | "cell";
+    value?: string;
+    frame?: number;
   } | null>(null);
   const acceptFilter = useCallback((next: FilterState) => {
     if (filterRef.current && next.revision <= filterRef.current.revision) {
@@ -457,30 +469,56 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     .join(" · ");
   const menuItems: ContextMenuItem[] = [];
   if (menu && menuColumn) {
-    // The host refuses to remove the last remaining column; mirror that here.
-    const last = init.columns.length < 2;
-    if (menuColumn.kind === "temporary") {
-      menuItems.push({
-        label: "Remove Column",
-        disabled: last,
-        onSelect: () =>
-          action(rpc.request("removeColumn", { key: menuColumn.key })),
-      });
+    if (menu.kind === "cell") {
+      // Cells offer the tree view's filter operations; the host resolves the
+      // expression from the frame's protocol tree, so formatted cell displays
+      // (vendor names, hostnames) filter by their raw value.
+      const value = menu.value ?? "";
+      const frame = menu.frame;
+      const disabled = !menuColumn.filterable || !value || !frame;
+      const submenu = (mode: "apply" | "prepare"): ContextMenuItem[] =>
+        CELL_FILTER_OPERATIONS.map(({ id, label }) => ({
+          label,
+          onSelect: () =>
+            action(
+              rpc.request("filterFromCell", {
+                key: menuColumn.key,
+                frame: frame ?? 0,
+                mode,
+                operation: id,
+              }),
+            ),
+        }));
+      menuItems.push(
+        { label: "Apply as filter", disabled, submenu: submenu("apply") },
+        { label: "Prepare as filter", disabled, submenu: submenu("prepare") },
+      );
     } else {
-      menuItems.push({
-        label: "Hide Column",
-        // Columns without a reported format have no stable key to hide by.
-        disabled: last || !menuColumn.key,
-        onSelect: () =>
-          action(rpc.request("removeColumn", { key: menuColumn.key })),
-      });
-    }
-    if (columnsDirty) {
-      menuItems.push({
-        label: "Reset Columns",
-        separatorBefore: true,
-        onSelect: () => action(rpc.request("resetColumns")),
-      });
+      // The host refuses to remove the last remaining column; mirror that here.
+      const last = init.columns.length < 2;
+      if (menuColumn.kind === "temporary") {
+        menuItems.push({
+          label: "Remove Column",
+          disabled: last,
+          onSelect: () =>
+            action(rpc.request("removeColumn", { key: menuColumn.key })),
+        });
+      } else {
+        menuItems.push({
+          label: "Hide Column",
+          // Columns without a reported format have no stable key to hide by.
+          disabled: last || !menuColumn.key,
+          onSelect: () =>
+            action(rpc.request("removeColumn", { key: menuColumn.key })),
+        });
+      }
+      if (columnsDirty) {
+        menuItems.push({
+          label: "Reset Columns",
+          separatorBefore: true,
+          onSelect: () => action(rpc.request("resetColumns")),
+        });
+      }
     }
   }
   return (
@@ -543,10 +581,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                   return;
                 }
                 // col-id is the column's index in init.columns, independent
-                // of the user's drag arrangement.
-                const colId = target
-                  .closest(".ag-header-cell")
-                  ?.getAttribute("col-id");
+                // of the user's drag arrangement. Headers get the column
+                // menu, cells the filter menu.
+                const header = target.closest(".ag-header-cell");
+                const cell = header
+                  ? null
+                  : target.closest("[role='gridcell']");
+                const colId = (header ?? cell)?.getAttribute("col-id");
                 const index =
                   colId === null || colId === undefined
                     ? Number.NaN
@@ -556,10 +597,24 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                 }
                 event.preventDefault();
                 event.stopPropagation();
+                // The row-id attribute carries the frame number (getRowId).
+                const rowId = cell
+                  ?.closest("[role='row']")
+                  ?.getAttribute("row-id");
+                const frame =
+                  rowId === null || rowId === undefined
+                    ? undefined
+                    : Number(rowId);
                 setMenu({
                   x: event.clientX,
                   y: event.clientY,
                   column: index,
+                  kind: header ? "header" : "cell",
+                  value: cell ? (cell.textContent ?? "").trim() : undefined,
+                  frame:
+                    cell && frame !== undefined && Number.isSafeInteger(frame)
+                      ? frame
+                      : undefined,
                 });
               }}
               onKeyDownCapture={(event) => {
