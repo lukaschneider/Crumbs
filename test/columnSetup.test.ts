@@ -246,6 +246,99 @@ describe("buildColumns", () => {
   });
 });
 
+describe("buildColumns with duplicate formats", () => {
+  // Mirrors a profile like "CountOnly" that shows the same format in
+  // several columns: gui.column.format: "No.", "%m", "Count", "%m"
+  const duplicateStatus = {
+    frames: 10,
+    duration: 0,
+    columns: ["No.", "Count"],
+    column_info: [
+      { title: "No.", format: "%m", visible: true, display: "R" },
+      { title: "Count", format: "%m", visible: true, display: "R" },
+    ],
+  } as StatusResponse;
+
+  it("disambiguates repeated formats with an occurrence suffix", () => {
+    expect(buildColumns(info, duplicateStatus, [])).toEqual({
+      columns: [
+        { key: "%m", header: "No.", kind: "profile", filterable: true },
+        { key: "%m#2", header: "Count", kind: "profile", filterable: true },
+      ],
+      fields: {},
+      hidden: 0,
+      renamed: 0,
+    });
+  });
+
+  it("hides only the removed occurrence, not every column sharing the format", () => {
+    expect(buildColumns(info, duplicateStatus, [], ["%m"])).toEqual({
+      columns: [
+        { key: "%m#2", header: "Count", kind: "profile", filterable: true },
+      ],
+      fields: { column0: 0 },
+      hidden: 1,
+      renamed: 0,
+    });
+    expect(buildColumns(info, duplicateStatus, [], ["%m#2"])).toEqual({
+      columns: [
+        { key: "%m", header: "No.", kind: "profile", filterable: true },
+      ],
+      fields: { column0: 0 },
+      hidden: 1,
+      renamed: 0,
+    });
+  });
+
+  it("keeps keys stable when the first occurrence is hidden", () => {
+    // The remaining column keeps its "#2" key so a later reset or a
+    // removal of the other occurrence still matches.
+    const once = buildColumns(info, duplicateStatus, [], ["%m"]);
+    expect(once.columns[0].key).toBe("%m#2");
+    const twice = buildColumns(info, duplicateStatus, [], ["%m", "%m#2"]);
+    expect(twice.columns).toEqual([]);
+    expect(twice.hidden).toBe(2);
+  });
+
+  it("renames each occurrence independently", () => {
+    const renamed = new Map([
+      ["%m", "Number"],
+      ["%m#2", "Total"],
+    ]);
+    const setup = buildColumns(info, duplicateStatus, [], [], renamed);
+    expect(setup.columns.map((column) => column.header)).toEqual([
+      "Number",
+      "Total",
+    ]);
+    expect(setup.renamed).toBe(2);
+  });
+
+  it("disambiguates repeated custom column formats", () => {
+    const customDuplicates = {
+      frames: 10,
+      duration: 0,
+      columns: ["port", "port again"],
+      column_info: [
+        {
+          title: "port",
+          format: "%Cus:tcp.port:0",
+          visible: true,
+          display: "R",
+        },
+        {
+          title: "port again",
+          format: "%Cus:tcp.port:0",
+          visible: true,
+          display: "R",
+        },
+      ],
+    } as StatusResponse;
+    const setup = buildColumns(info, customDuplicates, [], ["tcp.port:0#2"]);
+    expect(setup.columns.map((column) => column.key)).toEqual(["tcp.port:0"]);
+    expect(setup.fields).toEqual({ column0: "tcp.port:0" });
+  });
+});
+
 describe("profileColumnEntries", () => {
   it("keeps profile columns in order and appends additions as custom columns", () => {
     expect(
@@ -311,6 +404,49 @@ describe("profileColumnEntries", () => {
     expect(() => profileColumnEntries(inconsistent, [], [], null)).toThrow(
       "Inconsistent column info",
     );
+  });
+});
+
+describe("profileColumnEntries with duplicate formats", () => {
+  const duplicateStatus = {
+    frames: 10,
+    duration: 0,
+    columns: ["No.", "Count"],
+    column_info: [
+      { title: "No.", format: "%m", visible: true, display: "R" },
+      { title: "Count", format: "%m", visible: true, display: "R" },
+    ],
+  } as StatusResponse;
+
+  it("drops only the removed occurrence", () => {
+    expect(profileColumnEntries(duplicateStatus, ["%m"], [], null)).toEqual([
+      { title: "Count", format: "%m" },
+    ]);
+    expect(profileColumnEntries(duplicateStatus, ["%m#2"], [], null)).toEqual([
+      { title: "No.", format: "%m" },
+    ]);
+  });
+
+  it("applies renames per occurrence", () => {
+    const renamed = new Map([
+      ["%m", "Number"],
+      ["%m#2", "Total"],
+    ]);
+    expect(
+      profileColumnEntries(duplicateStatus, [], [], null, renamed),
+    ).toEqual([
+      { title: "Number", format: "%m" },
+      { title: "Total", format: "%m" },
+    ]);
+  });
+
+  it("orders occurrences by their individual keys", () => {
+    expect(
+      profileColumnEntries(duplicateStatus, [], [], ["%m#2", "%m"]),
+    ).toEqual([
+      { title: "Count", format: "%m" },
+      { title: "No.", format: "%m" },
+    ]);
   });
 });
 

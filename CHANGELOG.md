@@ -19,6 +19,10 @@ All notable changes to Crumbs will be documented here.
 - Switching profiles keeps the active display filter, re-applied against the new profile's session.
 - The filter history popup aligns to the right, below its toolbar button, instead of overlapping the completion suggestions.
 
+### Fixed
+
+- Profiles that reuse one column format for several columns (for example two "%m" columns) broke per-pane column changes: hiding, renaming, or reordering one column affected every column sharing the format, and could leave the frame list with no columns at all. Column keys now disambiguate repeats with an occurrence suffix ("%m", "%m#2"), so each column is addressed individually.
+
 ## [1.3.2] - 2026-11-17
 
 Display filters are back, this time right above the packet list 😎. The rewrite also gets some much-needed polish for the Tree and Hex views, better Windows support, and a refreshed look.

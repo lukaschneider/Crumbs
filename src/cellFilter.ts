@@ -58,6 +58,18 @@ const COLUMN_CANDIDATES: Record<string, string[]> = {
   "%uhd": ["eth.dst"],
 };
 
+/**
+ * The format/field a column key resolves to for filtering. Keys disambiguate
+ * profiles that reuse one format for several columns with a "#N" suffix (see
+ * columnKeys in columnSetup); filtering works on the underlying format or
+ * field, which is identical for every occurrence, so the suffix is stripped.
+ * Format strings and field references never contain "#", so the suffix is
+ * unambiguous.
+ */
+function baseKey(key: string): string {
+  return key.replace(/#\d+$/, "");
+}
+
 /** Split a custom column key ("field:occurrence") into field and occurrence. */
 function customField(key: string): { field: string; occurrence: number } {
   const separator = key.lastIndexOf(":");
@@ -76,6 +88,7 @@ function customField(key: string): { field: string; occurrence: number } {
  * ("field:occurrence") and temporary additions ("field").
  */
 export function candidatesFor(key: string): string[] {
+  key = baseKey(key);
   if (!key) {
     return [];
   }
@@ -87,7 +100,7 @@ export function candidatesFor(key: string): string[] {
 }
 
 export function isProtocolColumn(key: string): boolean {
-  return key === "%p";
+  return baseKey(key) === "%p";
 }
 
 export function isFilterable(key: string): boolean {
@@ -128,6 +141,7 @@ export function resolveCellFilter(
   tree: TreeNode[],
   key: string,
 ): string | undefined {
+  key = baseKey(key);
   if (isProtocolColumn(key)) {
     let expression: string | undefined;
     const visit = (nodes: TreeNode[]) => {

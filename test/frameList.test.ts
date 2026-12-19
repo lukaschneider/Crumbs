@@ -7,6 +7,7 @@ import FrameList from "../src/frameList";
 import type CaptureSession from "../src/captureSession";
 import { FrameSelection } from "../src/frameSelection";
 import type { FrameResponse } from "../src/types/sharkd";
+import type { ColumnMeta } from "../src/types/frameList";
 import type { FilterValidation } from "../src/types/displayFilter";
 import { FilterHistory } from "../src/filterHistory";
 import FrameTreeProvider from "../src/frameTreeProvider";
@@ -673,6 +674,55 @@ describe("frame list RPC", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       renamedColumns: 1,
     });
+  });
+  it("handles profiles that reuse one format for several columns", async () => {
+    // Mirrors a "CountOnly" profile: gui.column.format: "No.", "%m", "Count", "%m"
+    const { rpc, session, request } = editor();
+    session.load = vi.fn(async () => ({
+      client: { request },
+      analyse: { frames: 10 },
+      info: {
+        columns: [{ name: "Number", format: "%m" }],
+        ftypes: ["FTYPE_STRING"],
+      },
+      status: {
+        frames: 10,
+        duration: 0,
+        columns: ["No.", "Count"],
+        column_info: [
+          { title: "No.", format: "%m", visible: true, display: "R" },
+          { title: "Count", format: "%m", visible: true, display: "R" },
+        ],
+      },
+    }));
+    const init = await rpc.request("init", undefined);
+    expect(
+      (init.columns as ColumnMeta[]).map((column) => column.key),
+    ).toEqual(["%m", "%m#2"]);
+
+    // Removing one occurrence leaves the other fully functional.
+    await rpc.request("removeColumn", { key: "%m" });
+    const afterRemoval = await rpc.request("init", undefined);
+    expect(
+      (afterRemoval.columns as ColumnMeta[]).map((column) => column.key),
+    ).toEqual(["%m#2"]);
+    expect(afterRemoval.columns[0].header).toBe("Count");
+    expect(afterRemoval.hiddenColumns).toBe(1);
+
+    // The last remaining column cannot be removed.
+    await expect(
+      rpc.request("removeColumn", { key: "%m#2" }),
+    ).rejects.toThrow("last remaining column");
+
+    // Renaming addresses each occurrence independently.
+    await rpc.request("resetColumns", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Total");
+    await rpc.request("renameColumn", { key: "%m#2" });
+    const afterRename = await rpc.request("init", undefined);
+    expect(
+      (afterRename.columns as ColumnMeta[]).map((column) => column.header),
+    ).toEqual(["No.", "Total"]);
+    expect(afterRename.renamedColumns).toBe(1);
   });
   // A tree shaped like real sharkd output for an Ethernet/IPv4/UDP frame.
   const cellTree = [

@@ -43,6 +43,13 @@ describe("candidatesFor", () => {
   it("returns no candidates for empty keys", () => {
     expect(candidatesFor("")).toEqual([]);
   });
+
+  it("strips the duplicate-occurrence suffix from keys", () => {
+    expect(candidatesFor("%m#2")).toEqual(["frame.number"]);
+    expect(candidatesFor("%s#3")).toEqual(["ip.src", "ipv6.src", "eth.src"]);
+    expect(candidatesFor("tcp.port:0#2")).toEqual(["tcp.port"]);
+    expect(candidatesFor("udp.srcport#2")).toEqual(["udp.srcport"]);
+  });
 });
 
 describe("isFilterable", () => {
@@ -59,6 +66,12 @@ describe("isFilterable", () => {
     expect(isFilterable("%q")).toBe(false);
     expect(isFilterable("")).toBe(false);
   });
+
+  it("is unaffected by the duplicate-occurrence suffix", () => {
+    expect(isFilterable("%m#2")).toBe(true);
+    expect(isFilterable("%i#2")).toBe(false);
+    expect(isFilterable("%p#2")).toBe(true);
+  });
 });
 
 describe("isProtocolColumn", () => {
@@ -66,6 +79,11 @@ describe("isProtocolColumn", () => {
     expect(isProtocolColumn("%p")).toBe(true);
     expect(isProtocolColumn("%s")).toBe(false);
     expect(isProtocolColumn("udp.srcport")).toBe(false);
+  });
+
+  it("matches suffixed duplicates of the protocol format", () => {
+    expect(isProtocolColumn("%p#2")).toBe(true);
+    expect(isProtocolColumn("%s#2")).toBe(false);
   });
 });
 
@@ -179,5 +197,14 @@ describe("resolveCellFilter", () => {
     expect(resolveCellFilter([], "%s")).toBeUndefined();
     expect(resolveCellFilter([], "%p")).toBeUndefined();
     expect(resolveCellFilter([], "udp.srcport")).toBeUndefined();
+  });
+
+  it("resolves suffixed duplicate keys like their base key", () => {
+    expect(resolveCellFilter(tree, "%m#2")).toBe("frame.number == 1");
+    expect(resolveCellFilter(tree, "%s#2")).toBe("ip.src == 192.0.2.1");
+    expect(resolveCellFilter(tree, "%p#2")).toBe("udp");
+    expect(resolveCellFilter(tree, "udp.srcport:0#2")).toBe(
+      "udp.srcport == 1234",
+    );
   });
 });

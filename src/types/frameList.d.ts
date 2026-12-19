@@ -10,7 +10,10 @@ import type {
 export interface ColumnMeta {
   /**
    * Stable identity for per-pane overrides: the column format for profile
-   * columns, the field reference for temporary additions. Empty when sharkd
+   * columns, the field reference for temporary additions. When a profile
+   * reuses one format for several columns, repeats after the first carry a
+   * "#N" occurrence suffix ("%m", "%m#2") so every column is individually
+   * addressable; cell filtering strips the suffix again. Empty when sharkd
    * did not report the column's format, in which case it cannot be hidden.
    */
   key: string;

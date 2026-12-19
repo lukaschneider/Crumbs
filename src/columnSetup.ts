@@ -20,6 +20,37 @@ export interface ColumnSetup {
 const MAX_COLUMNS = 32;
 
 /**
+ * Override keys for a profile's columns, derived from the reported formats.
+ *
+ * The format string alone is not unique — a profile may show the same field
+ * in several columns (e.g. two "%m" columns) — so repeats after the first
+ * get a "#N" suffix with their occurrence number ("%m", "%m#2", "%m#3").
+ * The first occurrence keeps the plain format so keys, and therefore
+ * per-pane overrides, keep matching across profile switches on a
+ * best-effort per-occurrence basis. Columns whose format sharkd did not
+ * report get an empty key. Cell filtering strips the suffix again (see
+ * baseKey in cellFilter). Keys must be derived from the full column list,
+ * before any removals are applied, so they stay stable while columns are
+ * hidden.
+ */
+function columnKeys(formats: (string | undefined)[]): string[] {
+  const seen = new Map<string, number>();
+  return formats.map((format) => {
+    const base = format
+      ? format.startsWith("%Cus:")
+        ? format.slice("%Cus:".length)
+        : format
+      : "";
+    if (!base) {
+      return "";
+    }
+    const occurrence = (seen.get(base) ?? 0) + 1;
+    seen.set(base, occurrence);
+    return occurrence === 1 ? base : `${base}#${occurrence}`;
+  });
+}
+
+/**
  * Column headers and explicit columnN params for the frames request.
  *
  * sharkd uses the profile's default column set unless column0 is present,
@@ -32,14 +63,15 @@ const MAX_COLUMNS = 32;
  * With no additions and no removals the fields stay empty and sharkd keeps
  * using the profile defaults.
  *
- * Each column carries a stable key for per-pane overrides: the format string
- * for profile columns (profile-independent, so removals survive profile
- * switches) and the field reference for additions. Columns whose format
- * sharkd did not report get an empty key and cannot be hidden or renamed;
- * hiding, renaming, or adding anything then still requires consistent column
- * info, exactly like the additions path always has. Renames replace the
- * displayed header only — the format (and thus the frames RPC fields) is
- * unaffected.
+ * Each column carries a stable key for per-pane overrides, derived by
+ * columnKeys: the format string for profile columns (profile-independent,
+ * so removals survive profile switches), disambiguated with a "#N" suffix
+ * when a profile uses the same format for several columns, and the field
+ * reference for additions. Columns whose format sharkd did not report get
+ * an empty key and cannot be hidden or renamed; hiding, renaming, or adding
+ * anything then still requires consistent column info, exactly like the
+ * additions path always has. Renames replace the displayed header only —
+ * the format (and thus the frames RPC fields) is unaffected.
  */
 export function buildColumns(
   info: InfoResponse,
@@ -51,13 +83,13 @@ export function buildColumns(
   const profileHeaders = status.columns ?? [];
   const profileColumns = status.column_info ?? [];
   const consistent = profileColumns.length === profileHeaders.length;
+  const keys = columnKeys(
+    profileHeaders.map((_, index) =>
+      consistent ? profileColumns[index]?.format : undefined,
+    ),
+  );
   const profile: ColumnMeta[] = profileHeaders.map((header, index) => {
-    const format = consistent ? profileColumns[index]?.format : undefined;
-    const key = format
-      ? format.startsWith("%Cus:")
-        ? format.slice("%Cus:".length)
-        : format
-      : "";
+    const key = keys[index];
     return {
       key,
       header: renamed.get(key) ?? header,
@@ -142,20 +174,18 @@ export function profileColumnEntries(
   if (infos.length !== headers.length) {
     throw new Error("Inconsistent column info from sharkd");
   }
+  const keys = columnKeys(infos.map((info) => info.format));
   const keyed: (ProfileColumnEntry & { key: string })[] = [];
   headers.forEach((header, index) => {
     const info = infos[index];
-    const format = info.format;
-    const key = format.startsWith("%Cus:")
-      ? format.slice("%Cus:".length)
-      : format;
+    const key = keys[index];
     if (removed.includes(key)) {
       return;
     }
     keyed.push({
       key,
       title: renamed.get(key) ?? (info.title || header),
-      format,
+      format: info.format,
     });
   });
   for (const column of added) {
