@@ -28,6 +28,8 @@ export interface InitResponse {
   columns: ColumnMeta[];
   /** Number of profile columns hidden by per-pane removals. */
   hiddenColumns: number;
+  /** Number of columns with a per-pane renamed title. */
+  renamedColumns: number;
   /** The user's drag arrangement as column keys; null keeps the default order. */
   columnOrder: string[] | null;
   colorCoding: boolean;
@@ -73,6 +75,7 @@ export type FrameListMethods = {
   applyFilter: (params: { filter: string }) => FilterState;
   filterHistory: (params: { remove?: string }) => string[];
   removeColumn: (params: { key: string }) => void;
+  renameColumn: (params: { key: string }) => void;
   resetColumns: () => void;
   orderColumns: (params: { keys: string[] }) => void;
   applyColumnsToProfile: () => void;

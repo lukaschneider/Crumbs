@@ -502,10 +502,14 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
       init.columns.map((column) => column.key),
     );
   const columnsDirty =
-    init.hiddenColumns > 0 || temporaryCount > 0 || orderModified;
+    init.hiddenColumns > 0 ||
+    temporaryCount > 0 ||
+    init.renamedColumns > 0 ||
+    orderModified;
   const dirtyDetails = [
     init.hiddenColumns > 0 ? `${init.hiddenColumns} hidden` : "",
     temporaryCount > 0 ? `${temporaryCount} temporary` : "",
+    init.renamedColumns > 0 ? `${init.renamedColumns} renamed` : "",
     orderModified ? "reordered" : "",
   ]
     .filter(Boolean)
@@ -555,6 +559,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
             action(rpc.request("removeColumn", { key: menuColumn.key })),
         });
       }
+      menuItems.push({
+        label: "Rename Column",
+        // Columns without a reported format have no stable key to rename by.
+        disabled: !menuColumn.key,
+        onSelect: () =>
+          action(rpc.request("renameColumn", { key: menuColumn.key })),
+      });
       if (columnsDirty) {
         menuItems.push(
           {

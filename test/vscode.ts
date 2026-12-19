@@ -75,6 +75,7 @@ export const window = {
   withProgress: vi.fn(async (_options: unknown, work: () => unknown) => work()),
   showErrorMessage: vi.fn(),
   showInformationMessage: vi.fn(),
+  showInputBox: vi.fn(),
   showQuickPick: vi.fn(),
   createQuickPick: vi.fn(() => new QuickPick()),
 };

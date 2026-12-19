@@ -48,6 +48,8 @@ export default class FrameList {
   #applying = 0;
   #addedColumns: AddedColumn[] = [];
   #removedColumns: string[] = [];
+  /** Per-pane column title overrides, keyed like removals. */
+  #renamedColumns = new Map<string, string>();
   /** The user's drag arrangement as column keys; null keeps the default order. */
   #columnOrder: string[] | null = null;
   #columnFields: Record<`column${number}`, string | number> = {};
@@ -141,21 +143,46 @@ export default class FrameList {
           (ordered) => ordered !== key,
         );
       }
+      this.#renamedColumns.delete(key);
+      this.#initialized = undefined;
+      this.#rpc.notify("columnsChanged", undefined);
+    });
+    this.#rpc.addMethod("renameColumn", async ({ key }) => {
+      const init = await this.#init();
+      const column = init.columns.find(
+        (candidate) => candidate.key === key && candidate.key !== "",
+      );
+      if (!column) {
+        throw new Error("Unknown column");
+      }
+      const title = await vscode.window.showInputBox({
+        prompt: "Column title",
+        value: column.header,
+        validateInput: (value) =>
+          value.trim() ? undefined : "Title must not be empty",
+      });
+      if (title === undefined || title.trim() === column.header) {
+        return;
+      }
+      this.#renamedColumns.set(key, title.trim());
       this.#initialized = undefined;
       this.#rpc.notify("columnsChanged", undefined);
     });
     this.#rpc.addMethod("resetColumns", () => {
       // Reset the pane's column layout to the profile default: unhide profile
-      // columns, drop temporary additions, and restore the default order.
+      // columns, drop temporary additions and renames, and restore the
+      // default order.
       if (
         this.#removedColumns.length === 0 &&
         this.#addedColumns.length === 0 &&
+        this.#renamedColumns.size === 0 &&
         this.#columnOrder === null
       ) {
         return;
       }
       this.#removedColumns = [];
       this.#addedColumns = [];
+      this.#renamedColumns.clear();
       this.#columnOrder = null;
       this.#initialized = undefined;
       this.#rpc.notify("columnsChanged", undefined);
@@ -367,6 +394,7 @@ export default class FrameList {
     if (
       this.#removedColumns.length === 0 &&
       this.#addedColumns.length === 0 &&
+      this.#renamedColumns.size === 0 &&
       this.#columnOrder === null
     ) {
       return;
@@ -377,6 +405,7 @@ export default class FrameList {
       this.#removedColumns,
       this.#addedColumns,
       this.#columnOrder,
+      this.#renamedColumns,
     );
     const config = vscode.workspace.getConfiguration(
       "crumbs",
@@ -391,6 +420,7 @@ export default class FrameList {
     // sharkd reads the written preferences.
     this.#removedColumns = [];
     this.#addedColumns = [];
+    this.#renamedColumns.clear();
     this.#columnOrder = null;
     const previousFilter = this.#filter.filter;
     this.#reset();
@@ -571,12 +601,14 @@ export default class FrameList {
               status,
               this.#addedColumns,
               this.#removedColumns,
+              this.#renamedColumns,
             );
             this.#columnFields = columns.fields;
             return {
               numRows: analyse.frames,
               columns: columns.columns,
               hiddenColumns: columns.hidden,
+              renamedColumns: columns.renamed,
               colorCoding: config.get("colorCoding", true),
               profile: this.session.profile,
               columnOrder: this.#columnOrder,

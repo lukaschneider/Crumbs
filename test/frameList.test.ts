@@ -593,6 +593,87 @@ describe("frame list RPC", () => {
       hiddenColumns: 2,
     });
   });
+  it("renames a profile column via the host input box", async () => {
+    const { rpc, panel } = editor();
+    await rpc.request("init", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
+    await rpc.request("renameColumn", { key: "%t" });
+    expect(window.showInputBox).toHaveBeenCalledWith(
+      expect.objectContaining({ value: "Time" }),
+    );
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: [
+        profileColumns[0],
+        { ...profileColumns[1], header: "Timestamp" },
+        profileColumns[2],
+      ],
+      renamedColumns: 1,
+    });
+  });
+  it("renameColumn is a no-op when cancelled or unchanged", async () => {
+    const { rpc, panel } = editor();
+    await rpc.request("init", undefined);
+    panel.webview.postMessage.mockClear();
+    // Cancelled.
+    vi.mocked(window.showInputBox).mockResolvedValue(undefined);
+    await rpc.request("renameColumn", { key: "%t" });
+    // Unchanged.
+    vi.mocked(window.showInputBox).mockResolvedValue("Time");
+    await rpc.request("renameColumn", { key: "%t" });
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      renamedColumns: 0,
+    });
+  });
+  it("renameColumn rejects unknown keys", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await expect(
+      rpc.request("renameColumn", { key: "%nope" }),
+    ).rejects.toThrow("Unknown column");
+  });
+  it("resetColumns clears renames", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
+    await rpc.request("renameColumn", { key: "%t" });
+    await rpc.request("resetColumns", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      renamedColumns: 0,
+    });
+  });
+  it("removeColumn drops the rename for that column", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
+    await rpc.request("renameColumn", { key: "%t" });
+    await rpc.request("removeColumn", { key: "%t" });
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      renamedColumns: 0,
+    });
+  });
+  it("keeps renames across retries and profile switches", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
+    await rpc.request("renameColumn", { key: "%t" });
+    await rpc.request("retry", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      renamedColumns: 1,
+    });
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await rpc.request("selectProfile", undefined);
+    expect(session.setProfile).toHaveBeenCalledWith("Classic");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      renamedColumns: 1,
+    });
+  });
   // A tree shaped like real sharkd output for an Ethernet/IPv4/UDP frame.
   const cellTree = [
     { l: "Frame 1: 42 bytes", t: "proto", f: "frame", fn: "frame" },
@@ -796,6 +877,7 @@ describe("frame list RPC", () => {
       numRows: 10,
       columns: profileColumns,
       hiddenColumns: 0,
+      renamedColumns: 0,
       columnOrder: null,
       colorCoding: true,
       profile: "",
@@ -929,6 +1011,27 @@ describe("apply columns to profile", () => {
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: profileColumns,
       hiddenColumns: 0,
+    });
+  });
+
+  it("writes renamed titles to the profile on apply", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
+    await rpc.request("renameColumn", { key: "%t" });
+    await rpc.request("applyColumnsToProfile", undefined);
+    expect(writeColumnPreferences).toHaveBeenCalledWith(
+      "/home/user/.config/wireshark/preferences",
+      [
+        { title: "Number", format: "%m" },
+        { title: "Timestamp", format: "%t" },
+        { title: "Source", format: "%s" },
+      ],
+    );
+    // Overrides are dropped after a successful apply.
+    expect(session.reset).toHaveBeenCalledOnce();
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      renamedColumns: 0,
     });
   });
 

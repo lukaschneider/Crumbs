@@ -34,6 +34,7 @@ describe("buildColumns", () => {
       columns: profileColumns,
       fields: {},
       hidden: 0,
+      renamed: 0,
     });
   });
 
@@ -54,6 +55,7 @@ describe("buildColumns", () => {
       ],
       fields: { column0: 0, column1: 1, column2: 2, column3: "udp.srcport:0" },
       hidden: 0,
+      renamed: 0,
     });
   });
 
@@ -97,6 +99,7 @@ describe("buildColumns", () => {
         column2: "dns.qry.name:0",
       },
       hidden: 0,
+      renamed: 0,
     });
   });
 
@@ -105,6 +108,7 @@ describe("buildColumns", () => {
       columns: [profileColumns[0], profileColumns[2]],
       fields: { column0: 0, column1: 2 },
       hidden: 1,
+      renamed: 0,
     });
   });
 
@@ -129,6 +133,7 @@ describe("buildColumns", () => {
       ],
       fields: { column0: 0, column1: 2, column2: "udp.srcport:0" },
       hidden: 1,
+      renamed: 0,
     });
   });
 
@@ -137,6 +142,7 @@ describe("buildColumns", () => {
       columns: profileColumns,
       fields: { column0: 0, column1: 1, column2: 2 },
       hidden: 0,
+      renamed: 0,
     });
   });
 
@@ -149,6 +155,7 @@ describe("buildColumns", () => {
       ],
       fields: {},
       hidden: 0,
+      renamed: 0,
     });
   });
 
@@ -191,6 +198,51 @@ describe("buildColumns", () => {
     expect(() =>
       buildColumns(info, { frames: 10, duration: 0 }, added),
     ).toThrow("at most 32");
+  });
+
+  it("applies renames to profile and temporary column headers", () => {
+    const renamed = new Map([
+      ["%t", "Timestamp"],
+      ["udp.srcport", "Source Port"],
+    ]);
+    expect(
+      buildColumns(
+        info,
+        status,
+        [{ title: "udp.srcport", field: "udp.srcport" }],
+        [],
+        renamed,
+      ),
+    ).toEqual({
+      columns: [
+        profileColumns[0],
+        { ...profileColumns[1], header: "Timestamp" },
+        profileColumns[2],
+        {
+          key: "udp.srcport",
+          header: "Source Port",
+          kind: "temporary",
+          filterable: true,
+        },
+      ],
+      fields: { column0: 0, column1: 1, column2: 2, column3: "udp.srcport:0" },
+      hidden: 0,
+      renamed: 2,
+    });
+  });
+
+  it("counts only renames when no other overrides exist", () => {
+    const renamed = new Map([["%m", "Number"]]);
+    expect(buildColumns(info, status, [], [], renamed)).toEqual({
+      columns: [
+        { ...profileColumns[0], header: "Number" },
+        profileColumns[1],
+        profileColumns[2],
+      ],
+      fields: { column0: 0, column1: 1, column2: 2 },
+      hidden: 0,
+      renamed: 1,
+    });
   });
 });
 
@@ -284,6 +336,27 @@ describe("profileColumnEntries ordering", () => {
     expect(profileColumnEntries(status, ["%t"], [], null)).toEqual([
       { title: "No.", format: "%m" },
       { title: "Info", format: "%i" },
+    ]);
+  });
+
+  it("applies renames to profile and addition titles", () => {
+    const renamed = new Map([
+      ["%t", "Timestamp"],
+      ["udp.srcport", "Source Port"],
+    ]);
+    expect(
+      profileColumnEntries(
+        status,
+        [],
+        [{ title: "udp.srcport", field: "udp.srcport" }],
+        null,
+        renamed,
+      ),
+    ).toEqual([
+      { title: "No.", format: "%m" },
+      { title: "Timestamp", format: "%t" },
+      { title: "Info", format: "%i" },
+      { title: "Source Port", format: "%Cus:udp.srcport:0:R" },
     ]);
   });
 });

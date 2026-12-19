@@ -12,6 +12,8 @@ export interface ColumnSetup {
   fields: Record<`column${number}`, string | number>;
   /** Number of profile columns filtered out by `removed`. */
   hidden: number;
+  /** Number of columns with a per-pane renamed title. */
+  renamed: number;
 }
 
 /** sharkd accepts at most 32 explicit columns per frames request. */
@@ -33,15 +35,18 @@ const MAX_COLUMNS = 32;
  * Each column carries a stable key for per-pane overrides: the format string
  * for profile columns (profile-independent, so removals survive profile
  * switches) and the field reference for additions. Columns whose format
- * sharkd did not report get an empty key and cannot be hidden; hiding or
- * adding anything then still requires consistent column info, exactly like
- * the additions path always has.
+ * sharkd did not report get an empty key and cannot be hidden or renamed;
+ * hiding, renaming, or adding anything then still requires consistent column
+ * info, exactly like the additions path always has. Renames replace the
+ * displayed header only — the format (and thus the frames RPC fields) is
+ * unaffected.
  */
 export function buildColumns(
   info: InfoResponse,
   status: StatusResponse,
   added: AddedColumn[],
   removed: readonly string[] = [],
+  renamed: ReadonlyMap<string, string> = new Map(),
 ): ColumnSetup {
   const profileHeaders = status.columns ?? [];
   const profileColumns = status.column_info ?? [];
@@ -55,7 +60,7 @@ export function buildColumns(
       : "";
     return {
       key,
-      header,
+      header: renamed.get(key) ?? header,
       kind: "profile",
       filterable: isFilterable(key),
     };
@@ -67,13 +72,13 @@ export function buildColumns(
     ...visible,
     ...added.map((column) => ({
       key: column.field,
-      header: column.title,
+      header: renamed.get(column.field) ?? column.title,
       kind: "temporary" as const,
       filterable: isFilterable(column.field),
     })),
   ];
-  if (added.length === 0 && removed.length === 0) {
-    return { columns, fields: {}, hidden: 0 };
+  if (added.length === 0 && removed.length === 0 && renamed.size === 0) {
+    return { columns, fields: {}, hidden: 0, renamed: 0 };
   }
   if (!consistent) {
     throw new Error("Inconsistent column info from sharkd");
@@ -107,23 +112,30 @@ export function buildColumns(
     fields[`column${target}`] = `${column.field}:0`;
     target++;
   });
-  return { columns, fields, hidden: profile.length - visible.length };
+  return {
+    columns,
+    fields,
+    hidden: profile.length - visible.length,
+    renamed: renamed.size,
+  };
 }
 
 /**
  * The column set to persist to a Wireshark profile: the profile's columns
  * minus the pane's removals, plus the pane's temporary additions as custom
  * columns, in the user's drag arrangement when one was reported (columns
- * without a saved position follow in their default relative order).
- * Additions become "%Cus:field:0:R" — occurrence 0 shows all occurrences and
- * R is the default display, matching the "field:0" the frames RPC receives
- * for them today. Keys derive exactly like buildColumns so removals match.
+ * without a saved position follow in their default relative order), with
+ * per-pane renames applied to the titles. Additions become
+ * "%Cus:field:0:R" — occurrence 0 shows all occurrences and R is the default
+ * display, matching the "field:0" the frames RPC receives for them today.
+ * Keys derive exactly like buildColumns so removals and renames match.
  */
 export function profileColumnEntries(
   status: StatusResponse,
   removed: readonly string[],
   added: readonly AddedColumn[],
   order: readonly string[] | null,
+  renamed: ReadonlyMap<string, string> = new Map(),
 ): ProfileColumnEntry[] {
   const headers = status.columns ?? [];
   const infos = status.column_info ?? [];
@@ -140,12 +152,16 @@ export function profileColumnEntries(
     if (removed.includes(key)) {
       return;
     }
-    keyed.push({ key, title: info.title || header, format });
+    keyed.push({
+      key,
+      title: renamed.get(key) ?? (info.title || header),
+      format,
+    });
   });
   for (const column of added) {
     keyed.push({
       key: column.field,
-      title: column.title,
+      title: renamed.get(column.field) ?? column.title,
       format: `%Cus:${column.field}:0:R`,
     });
   }
