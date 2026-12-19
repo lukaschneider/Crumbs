@@ -105,6 +105,10 @@ function editor(
       complete: vi.fn(),
     },
   };
+  // Behave like CaptureSession: setProfile changes the effective profile.
+  session.setProfile.mockImplementation((profile: string | undefined) => {
+    session.profile = profile ?? "";
+  });
   const selection = shared?.selection ?? new FrameSelection();
   const history =
     shared?.history ??
@@ -560,17 +564,27 @@ describe("frame list RPC", () => {
       expect.objectContaining({ method: "columnsChanged" }),
     );
   });
-  it("keeps hidden columns across retries and profile switches", async () => {
+  it("scopes hidden columns to the profile they were hidden in", async () => {
     const { rpc, session } = editor();
     await rpc.request("init", undefined);
     await rpc.request("removeColumn", { key: "%t" });
+    // Retries keep the override: the profile did not change.
     await rpc.request("retry", undefined);
     expect(await rpc.request("init", undefined)).toMatchObject({
       hiddenColumns: 1,
     });
+    // Switching profiles parks the override instead of leaking it into the
+    // new profile's layout.
     vi.mocked(selectProfile).mockResolvedValue("Classic");
     await rpc.request("selectProfile", undefined);
     expect(session.setProfile).toHaveBeenCalledWith("Classic");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      hiddenColumns: 0,
+    });
+    // Switching back restores the parked override.
+    vi.mocked(selectProfile).mockResolvedValue("");
+    await rpc.request("selectProfile", undefined);
     expect(await rpc.request("init", undefined)).toMatchObject({
       columns: [profileColumns[0], profileColumns[2]],
       hiddenColumns: 1,
@@ -659,7 +673,7 @@ describe("frame list RPC", () => {
       renamedColumns: 0,
     });
   });
-  it("keeps renames across retries and profile switches", async () => {
+  it("scopes renames to the profile they were made in", async () => {
     const { rpc, session } = editor();
     await rpc.request("init", undefined);
     vi.mocked(window.showInputBox).mockResolvedValue("Timestamp");
@@ -672,8 +686,39 @@ describe("frame list RPC", () => {
     await rpc.request("selectProfile", undefined);
     expect(session.setProfile).toHaveBeenCalledWith("Classic");
     expect(await rpc.request("init", undefined)).toMatchObject({
-      renamedColumns: 1,
+      columns: profileColumns,
+      renamedColumns: 0,
     });
+    // Switching back restores the parked rename.
+    vi.mocked(selectProfile).mockResolvedValue("");
+    await rpc.request("selectProfile", undefined);
+    const restored = await rpc.request("init", undefined);
+    expect(restored.renamedColumns).toBe(1);
+    expect(restored.columns[1].header).toBe("Timestamp");
+  });
+  it("scopes temporary columns and drag order to their profile", async () => {
+    const { rpc, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("orderColumns", {
+      keys: ["%s", "%m", "%t", "udp.srcport"],
+    });
+    // The other profile starts clean: no addition, no arrangement.
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await rpc.request("selectProfile", undefined);
+    const other = await rpc.request("init", undefined);
+    expect((other.columns as ColumnMeta[]).map((column) => column.key)).toEqual(
+      ["%m", "%t", "%s"],
+    );
+    expect(other.columnOrder).toBeNull();
+    // Switching back restores both.
+    vi.mocked(selectProfile).mockResolvedValue("");
+    await rpc.request("selectProfile", undefined);
+    const restored = await rpc.request("init", undefined);
+    expect(
+      (restored.columns as ColumnMeta[]).map((column) => column.key),
+    ).toEqual(["%m", "%t", "%s", "udp.srcport"]);
+    expect(restored.columnOrder).toEqual(["%s", "%m", "%t", "udp.srcport"]);
   });
   it("handles profiles that reuse one format for several columns", async () => {
     // Mirrors a "CountOnly" profile: gui.column.format: "No.", "%m", "Count", "%m"

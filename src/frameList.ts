@@ -36,6 +36,14 @@ import { combineFilter } from "./filterSyntax";
 import { isFilterable, resolveCellFilter } from "./cellFilter";
 import { selectProfile } from "./profilePicker";
 
+/** The pane's column layout overrides, scoped to one Wireshark profile. */
+interface ColumnOverrides {
+  added: AddedColumn[];
+  removed: string[];
+  renamed: Map<string, string>;
+  order: string[] | null;
+}
+
 export default class FrameList {
   #rpc: TypedJSONRPCServerAndClient<FrameListMethods, FrameListWebviewMethods>;
   #frame?: FrameResponse;
@@ -52,6 +60,8 @@ export default class FrameList {
   #renamedColumns = new Map<string, string>();
   /** The user's drag arrangement as column keys; null keeps the default order. */
   #columnOrder: string[] | null = null;
+  /** Column overrides parked for this pane's inactive profiles, by name. */
+  #parkedColumns = new Map<string, ColumnOverrides>();
   #columnFields: Record<`column${number}`, string | number> = {};
   #disposables: vscode.Disposable[] = [];
 
@@ -349,10 +359,43 @@ export default class FrameList {
   }
 
   /**
+   * Scope the pane's column overrides to the profile they were made in:
+   * park the active state under the old profile's name and restore whatever
+   * was parked for the new one (the profile defaults when none). Changes
+   * therefore never leak into other profiles, yet switching back to a
+   * profile restores its overrides.
+   */
+  #swapProfileColumns(from: string, to: string) {
+    if (
+      this.#addedColumns.length > 0 ||
+      this.#removedColumns.length > 0 ||
+      this.#renamedColumns.size > 0 ||
+      this.#columnOrder !== null
+    ) {
+      this.#parkedColumns.set(from, {
+        added: this.#addedColumns,
+        removed: this.#removedColumns,
+        renamed: this.#renamedColumns,
+        order: this.#columnOrder,
+      });
+    } else {
+      this.#parkedColumns.delete(from);
+    }
+    const parked = this.#parkedColumns.get(to);
+    this.#parkedColumns.delete(to);
+    this.#addedColumns = parked?.added ?? [];
+    this.#removedColumns = parked?.removed ?? [];
+    this.#renamedColumns = parked?.renamed ?? new Map();
+    this.#columnOrder = parked?.order ?? null;
+  }
+
+  /**
    * Open the profile picker for this pane. Accepting an item applies it to
    * this pane only and restarts its session once when the profile changed;
    * the webview is notified so it can reload. Cancelling changes nothing.
    * An active display filter is re-applied against the new profile's session.
+   * Column overrides are scoped per profile: the old profile's are parked
+   * and the new profile's restored, so layouts never leak across profiles.
    */
   async chooseProfile(): Promise<ProfileSelection> {
     const profile = await selectProfile(this.session.uri, {
@@ -361,9 +404,11 @@ export default class FrameList {
     if (profile === undefined) {
       return { selected: false };
     }
-    const changed = profile !== this.session.profile;
+    const previous = this.session.profile;
+    const changed = profile !== previous;
     this.session.setProfile(profile);
     if (changed && !this.#disposed) {
+      this.#swapProfileColumns(previous, profile);
       const previousFilter = this.#filter.filter;
       this.#reset();
       if (previousFilter) {
@@ -440,9 +485,10 @@ export default class FrameList {
   /**
    * Append a custom column to this pane's frame list. Spike semantics:
    * session-only — the column lasts until the pane is closed and survives
-   * retries and profile switches within the pane. The webview is notified
-   * so it reloads the grid with the new column set. Adding the same field
-   * twice is a no-op.
+   * retries. Like all column overrides it is scoped to the profile active
+   * when it was added: switching profiles parks it and switching back
+   * restores it. The webview is notified so it reloads the grid with the
+   * new column set. Adding the same field twice is a no-op.
    *
    * The column title is the readable field name from sharkd's field
    * registry (the same names Wireshark's GUI uses), falling back to the

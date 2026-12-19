@@ -71,11 +71,32 @@ test.beforeEach(async ({ page }) => {
     const scenario = new URLSearchParams(location.search).get("scenario");
     // Emulate the extension's per-pane column overrides: profile columns are
     // hidden by key, temporary columns removed outright.
-    const columns = [
+    type MockColumn = {
+      key: string;
+      header: string;
+      kind: string;
+      filterable: boolean;
+    };
+    const makeBaseColumns = (): MockColumn[] => [
       { key: "number", header: "Number", kind: "profile", filterable: true },
       { key: "port", header: "tcp.port", kind: "profile", filterable: true },
       { key: "time", header: "Time", kind: "profile", filterable: true },
     ];
+    // The column set a profile starts with on first visit. Classic carries an
+    // additional column in the reorder scenario.
+    const defaultColumnsFor = (name: string): MockColumn[] => {
+      const cols = makeBaseColumns();
+      if (name === "Classic" && scenario === "reorder") {
+        cols.push({
+          key: "srcport",
+          header: "Source Port",
+          kind: "profile",
+          filterable: true,
+        });
+      }
+      return cols;
+    };
+    const columns = defaultColumnsFor("");
     if (scenario === "temporary-column") {
       columns.push({
         key: "srcport",
@@ -94,6 +115,12 @@ test.beforeEach(async ({ page }) => {
     }
     const hidden: string[] = [];
     let columnOrder: string[] | null = null;
+    // Column state parked per profile on switches (see selectProfile), so
+    // overrides never leak into other profiles.
+    const parked = new Map<
+      string,
+      { columns: MockColumn[]; hidden: string[]; columnOrder: string[] | null }
+    >();
     const numRows =
       scenario === "empty"
         ? 0
@@ -318,24 +345,35 @@ test.beforeEach(async ({ page }) => {
         } else if (message.method === "selectProfile") {
           // Emulate the extension: apply the choice to this capture, restart
           // it once when the profile changed, and notify the webview.
+          // Column state is scoped per profile: the active profile's is
+          // parked and the new profile's restored (fresh defaults on first
+          // visit), so layouts never leak across profiles. The picker
+          // alternates between Default and Classic so tests can switch back.
           if (scenario === "profile-cancel") {
             result = { selected: false };
           } else {
-            const changed = profile !== "Classic";
-            profile = "Classic";
-            if (
-              scenario === "reorder" &&
-              !columns.some((column) => column.key === "srcport")
-            ) {
-              // Emulate a profile with an additional column.
-              columns.push({
-                key: "srcport",
-                header: "Source Port",
-                kind: "profile",
-                filterable: true,
-              });
-            }
+            const next = profile === "Classic" ? "" : "Classic";
+            const changed = next !== profile;
             if (changed) {
+              parked.set(profile, {
+                columns: columns.map((column) => ({ ...column })),
+                hidden: [...hidden],
+                columnOrder,
+              });
+              const restored = parked.get(next);
+              columns.length = 0;
+              hidden.length = 0;
+              if (restored) {
+                columns.push(
+                  ...restored.columns.map((column) => ({ ...column })),
+                );
+                hidden.push(...restored.hidden);
+                columnOrder = restored.columnOrder;
+              } else {
+                columns.push(...defaultColumnsFor(next));
+                columnOrder = null;
+              }
+              profile = next;
               retried = true;
               window.crumbsResetCount++;
               setTimeout(
@@ -1436,9 +1474,7 @@ test("applying columns to the profile keeps the arranged order", async ({
   await expect(indicator).toHaveCount(0);
 });
 
-test("hidden columns survive a profile switch in the same pane", async ({
-  page,
-}) => {
+test("column changes are scoped to their profile", async ({ page }) => {
   await page.goto("/list?scenario=reorder");
   const headers = page.getByRole("columnheader");
   await page
@@ -1446,11 +1482,23 @@ test("hidden columns survive a profile switch in the same pane", async ({
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "Hide Column" }).click();
   await expect(headers).toHaveText(["Number", "Time"]);
-  // The new profile adds a column; the hidden one stays hidden.
+  // Switching profiles parks the hide: the new profile shows its own columns
+  // — including its additional one — without the hide leaking over.
   await page.getByRole("button", { name: "Default", exact: true }).click();
-  await expect(headers).toHaveText(["Number", "Time", "Source Port"]);
+  await expect(headers).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+    "Source Port",
+  ]);
   await expect(
     page.getByRole("button", { name: "Classic", exact: true }),
+  ).toBeVisible();
+  // Switching back restores the parked hide.
+  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await expect(headers).toHaveText(["Number", "Time"]);
+  await expect(
+    page.getByRole("button", { name: "Default", exact: true }),
   ).toBeVisible();
 });
 
@@ -1550,7 +1598,7 @@ test("applying columns to the profile refreshes the frame list", async ({
   ]);
 });
 
-test("keeps the user's column order across reloads and appends new columns last", async ({
+test("keeps the user's column order across reloads and scopes it to the profile", async ({
   page,
 }) => {
   await page.goto("/list?scenario=reorder");
@@ -1569,15 +1617,18 @@ test("keeps the user's column order across reloads and appends new columns last"
   await page.keyboard.press("Enter");
   await expect(page.getByText("No display filter")).toBeVisible();
   await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
-  // A profile change rebuilds the grid and adds a column: the arrangement
-  // survives and the new column is appended last.
+  // A profile change rebuilds the grid from the new profile's own layout:
+  // the arrangement is scoped to the old profile and does not leak over.
   await page.getByRole("button", { name: "Default", exact: true }).click();
   await expect(headers).toHaveText([
-    "Time",
     "Number",
     "tcp.port",
+    "Time",
     "Source Port",
   ]);
+  // Switching back restores the parked arrangement.
+  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
 });
 
 test("keeps the column order when a filter empties and refills the grid", async ({

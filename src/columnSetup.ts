@@ -25,13 +25,12 @@ const MAX_COLUMNS = 32;
  * The format string alone is not unique — a profile may show the same field
  * in several columns (e.g. two "%m" columns) — so repeats after the first
  * get a "#N" suffix with their occurrence number ("%m", "%m#2", "%m#3").
- * The first occurrence keeps the plain format so keys, and therefore
- * per-pane overrides, keep matching across profile switches on a
- * best-effort per-occurrence basis. Columns whose format sharkd did not
- * report get an empty key. Cell filtering strips the suffix again (see
- * baseKey in cellFilter). Keys must be derived from the full column list,
- * before any removals are applied, so they stay stable while columns are
- * hidden.
+ * Columns whose format sharkd did not report get an empty key. Cell
+ * filtering strips the suffix again (see baseKey in cellFilter). Keys must
+ * be derived from the full column list, before any removals are applied, so
+ * they stay stable while columns are hidden. Overrides keyed by them are
+ * scoped to their profile by the host (see FrameList), so keys only need to
+ * be stable within one profile's column set.
  */
 function columnKeys(formats: (string | undefined)[]): string[] {
   const seen = new Map<string, number>();
@@ -64,10 +63,9 @@ function columnKeys(formats: (string | undefined)[]): string[] {
  * using the profile defaults.
  *
  * Each column carries a stable key for per-pane overrides, derived by
- * columnKeys: the format string for profile columns (profile-independent,
- * so removals survive profile switches), disambiguated with a "#N" suffix
- * when a profile uses the same format for several columns, and the field
- * reference for additions. Columns whose format sharkd did not report get
+ * columnKeys: the format string for profile columns, disambiguated with a
+ * "#N" suffix when a profile uses the same format for several columns, and
+ * the field reference for additions. Columns whose format sharkd did not report get
  * an empty key and cannot be hidden or renamed; hiding, renaming, or adding
  * anything then still requires consistent column info, exactly like the
  * additions path always has. Renames replace the displayed header only —
