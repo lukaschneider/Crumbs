@@ -1137,8 +1137,9 @@ test("header context menu removes temporary columns and hides and resets profile
     "Time",
     "Source Port",
   ]);
-  // A temporary column offers Remove Column plus Reset Columns and Apply to
-  // Wireshark Profile while the layout is dirty, not Hide Column.
+  // A temporary column offers Remove Column and Rename Column plus Reset
+  // Columns and Apply to Wireshark Profile while the layout is dirty, not
+  // Hide Column.
   await page
     .getByRole("columnheader", { name: "Source Port" })
     .click({ button: "right" });
@@ -1146,18 +1147,21 @@ test("header context menu removes temporary columns and hides and resets profile
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Remove Column",
+    "Rename Column",
     "Reset Columns",
     "Apply to Wireshark Profile",
   ]);
   await menu.getByRole("menuitem", { name: "Remove Column" }).click();
   await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
   await expect(page.getByRole("menu")).toHaveCount(0);
-  // A profile column offers Hide Column; with nothing hidden there is no Reset.
+  // A profile column offers Hide Column and Rename Column; with nothing
+  // hidden there is no Reset.
   await page
     .getByRole("columnheader", { name: "tcp.port" })
     .click({ button: "right" });
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
     "Hide Column",
+    "Rename Column",
   ]);
   await page.getByRole("menuitem", { name: "Hide Column" }).click();
   await expect(headers).toHaveText(["Number", "Time"]);
@@ -1169,6 +1173,7 @@ test("header context menu removes temporary columns and hides and resets profile
   const resetMenu = page.getByRole("menu");
   await expect(resetMenu.getByRole("menuitem")).toHaveText([
     "Hide Column",
+    "Rename Column",
     "Reset Columns",
     "Apply to Wireshark Profile",
   ]);
