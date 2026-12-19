@@ -1,6 +1,6 @@
 /** biome-ignore-all lint/style/useNamingConvention: Mocks mirror sharkd's snake_case wire format. */
 import { describe, expect, it } from "vitest";
-import { buildColumns } from "../src/columnSetup";
+import { buildColumns, profileColumnEntries } from "../src/columnSetup";
 import type { InfoResponse, StatusResponse } from "../src/types/sharkd";
 
 const info = {
@@ -191,5 +191,99 @@ describe("buildColumns", () => {
     expect(() =>
       buildColumns(info, { frames: 10, duration: 0 }, added),
     ).toThrow("at most 32");
+  });
+});
+
+describe("profileColumnEntries", () => {
+  it("keeps profile columns in order and appends additions as custom columns", () => {
+    expect(
+      profileColumnEntries(
+        status,
+        [],
+        [{ title: "Source Port", field: "udp.srcport" }],
+        null,
+      ),
+    ).toEqual([
+      { title: "No.", format: "%m" },
+      { title: "Time", format: "%t" },
+      { title: "Info", format: "%i" },
+      { title: "Source Port", format: "%Cus:udp.srcport:0:R" },
+    ]);
+  });
+
+  it("drops removed columns, matching custom keys like buildColumns", () => {
+    const custom = {
+      ...status,
+      columns: ["No.", "port"],
+      column_info: [
+        { title: "No.", format: "%m", visible: true, display: "R" },
+        {
+          title: "port",
+          format: "%Cus:tcp.port:0:R",
+          visible: true,
+          display: "R",
+        },
+      ],
+    } as StatusResponse;
+    expect(profileColumnEntries(custom, ["tcp.port:0:R"], [], null)).toEqual([
+      { title: "No.", format: "%m" },
+    ]);
+    // Custom formats pass through verbatim when kept.
+    expect(profileColumnEntries(custom, [], [], null)).toEqual([
+      { title: "No.", format: "%m" },
+      { title: "port", format: "%Cus:tcp.port:0:R" },
+    ]);
+  });
+
+  it("falls back to the header when a title is missing", () => {
+    const untitled = {
+      ...status,
+      column_info: [
+        { title: "", format: "%m", visible: true, display: "R" },
+        { title: "Time", format: "%t", visible: true, display: "R" },
+        { title: "Info", format: "%i", visible: true, display: "R" },
+      ],
+    } as StatusResponse;
+    expect(profileColumnEntries(untitled, [], [], null)[0]).toEqual({
+      title: "No.",
+      format: "%m",
+    });
+  });
+
+  it("rejects inconsistent column info", () => {
+    const inconsistent = {
+      frames: 10,
+      duration: 0,
+      columns: ["No.", "Time"],
+    } as StatusResponse;
+    expect(() => profileColumnEntries(inconsistent, [], [], null)).toThrow(
+      "Inconsistent column info",
+    );
+  });
+});
+
+describe("profileColumnEntries ordering", () => {
+  it("orders entries by the reported arrangement", () => {
+    expect(
+      profileColumnEntries(
+        status,
+        [],
+        [{ title: "Source Port", field: "udp.srcport" }],
+        ["%i", "udp.srcport", "%m"],
+      ),
+    ).toEqual([
+      { title: "Info", format: "%i" },
+      { title: "Source Port", format: "%Cus:udp.srcport:0:R" },
+      { title: "No.", format: "%m" },
+      // Without a saved position, columns follow in default relative order.
+      { title: "Time", format: "%t" },
+    ]);
+  });
+
+  it("keeps the default order without an arrangement", () => {
+    expect(profileColumnEntries(status, ["%t"], [], null)).toEqual([
+      { title: "No.", format: "%m" },
+      { title: "Info", format: "%i" },
+    ]);
   });
 });

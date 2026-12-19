@@ -1,5 +1,5 @@
 /** biome-ignore-all lint/style/useNamingConvention: Mocks mirror sharkd's snake_case wire format. */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { JSONRPCClient } from "json-rpc-2.0";
 import { EventEmitter, commands, window } from "./vscode";
@@ -15,11 +15,22 @@ import type {
   FrameTreeItem,
 } from "../src/frameTreeDataProvider";
 import { selectProfile } from "../src/profilePicker";
+import {
+  personalConfigDirectory,
+  preferencesFilePath,
+  writeColumnPreferences,
+} from "../src/profilePreferences";
 
 vi.mock("../src/profilePicker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/profilePicker")>();
   return { ...actual, selectProfile: vi.fn() };
 });
+
+vi.mock("../src/profilePreferences", () => ({
+  personalConfigDirectory: vi.fn(),
+  preferencesFilePath: vi.fn(),
+  writeColumnPreferences: vi.fn(),
+}));
 
 // Column metadata the mock session's status reports: formats %m, %t, %s.
 const profileColumns = [
@@ -785,6 +796,7 @@ describe("frame list RPC", () => {
       numRows: 10,
       columns: profileColumns,
       hiddenColumns: 0,
+      columnOrder: null,
       colorCoding: true,
       profile: "",
       filterState: { filter: "", revision: 0, numRows: 10 },
@@ -869,5 +881,194 @@ describe("frame list RPC", () => {
     finish({ bytes: "late" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(selection.frame).toBeUndefined();
+  });
+});
+
+describe("apply columns to profile", () => {
+  beforeEach(() => {
+    vi.mocked(personalConfigDirectory).mockResolvedValue(
+      "/home/user/.config/wireshark",
+    );
+    vi.mocked(preferencesFilePath).mockImplementation((directory, profile) =>
+      profile
+        ? `${directory}/profiles/${profile}/preferences`
+        : `${directory}/preferences`,
+    );
+    vi.mocked(writeColumnPreferences).mockResolvedValue(
+      "/home/user/.config/wireshark/preferences",
+    );
+  });
+
+  it("writes the pane's column set to the profile and restarts the session", async () => {
+    const { rpc, list, session, panel } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("removeColumn", { key: "%t" });
+    await rpc.request("applyColumnsToProfile", undefined);
+    // The pane's layout is persisted: profile columns minus the removal,
+    // plus the addition as a custom column.
+    expect(personalConfigDirectory).toHaveBeenCalledWith("tshark");
+    expect(preferencesFilePath).toHaveBeenCalledWith(
+      "/home/user/.config/wireshark",
+      "",
+    );
+    expect(writeColumnPreferences).toHaveBeenCalledWith(
+      "/home/user/.config/wireshark/preferences",
+      [
+        { title: "Number", format: "%m" },
+        { title: "Source", format: "%s" },
+        { title: "udp.srcport", format: "%Cus:udp.srcport:0:R" },
+      ],
+    );
+    // The session restarted so sharkd reads the written preferences, the
+    // webview was told to reload, and the pane dropped its overrides.
+    expect(session.reset).toHaveBeenCalledOnce();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      hiddenColumns: 0,
+    });
+  });
+
+  it("re-applies the active filter after the restart", async () => {
+    const { rpc, list, session } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("applyFilter", { filter: "udp" });
+    await rpc.request("applyColumnsToProfile", undefined);
+    // Once for the explicit apply, once re-applied after the restart.
+    expect(session.filters.validate).toHaveBeenCalledTimes(2);
+    expect(session.filters.validate).toHaveBeenCalledWith("udp");
+  });
+
+  it("does nothing when the layout is not modified", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("applyColumnsToProfile", undefined);
+    expect(writeColumnPreferences).not.toHaveBeenCalled();
+    expect(session.reset).not.toHaveBeenCalled();
+  });
+
+  it("reports write failures and keeps the pane's overrides", async () => {
+    vi.mocked(writeColumnPreferences).mockRejectedValueOnce(
+      new Error("disk full"),
+    );
+    const { rpc, list, session } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("applyColumnsToProfile", undefined);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("disk full"),
+    );
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: [
+        ...profileColumns,
+        {
+          key: "udp.srcport",
+          header: "udp.srcport",
+          kind: "temporary",
+          filterable: true,
+        },
+      ],
+    });
+  });
+});
+
+describe("column order", () => {
+  beforeEach(() => {
+    vi.mocked(personalConfigDirectory).mockResolvedValue(
+      "/home/user/.config/wireshark",
+    );
+    vi.mocked(preferencesFilePath).mockImplementation((directory, profile) =>
+      profile
+        ? `${directory}/profiles/${profile}/preferences`
+        : `${directory}/preferences`,
+    );
+    vi.mocked(writeColumnPreferences).mockResolvedValue(
+      "/home/user/.config/wireshark/preferences",
+    );
+  });
+
+  it("stores the reported arrangement and returns it on the next init", async () => {
+    const { rpc, panel } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("orderColumns", { keys: ["%s", "%m", "%t"] });
+    // No remount notify: the grid already shows the order.
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnOrder: ["%s", "%m", "%t"],
+    });
+  });
+
+  it("rejects invalid orders", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await expect(
+      rpc.request("orderColumns", {
+        keys: "nope" as unknown as string[],
+      }),
+    ).rejects.toThrow("Invalid column order");
+  });
+
+  it("reset clears the arrangement", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("orderColumns", { keys: ["%s", "%m", "%t"] });
+    await rpc.request("resetColumns", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnOrder: null,
+    });
+  });
+
+  it("removing a column drops it from the arrangement", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("orderColumns", { keys: ["%s", "%m", "%t"] });
+    await rpc.request("removeColumn", { key: "%m" });
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnOrder: ["%s", "%t"],
+    });
+  });
+
+  it("applies the arranged order to the profile", async () => {
+    const { rpc, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("orderColumns", {
+      keys: ["udp.srcport", "%m", "%t", "%s"],
+    });
+    await rpc.request("applyColumnsToProfile", undefined);
+    expect(writeColumnPreferences).toHaveBeenCalledWith(
+      "/home/user/.config/wireshark/preferences",
+      [
+        { title: "udp.srcport", format: "%Cus:udp.srcport:0:R" },
+        { title: "Number", format: "%m" },
+        { title: "Time", format: "%t" },
+        { title: "Source", format: "%s" },
+      ],
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columnOrder: null,
+    });
+  });
+
+  it("applies an order-only change", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("orderColumns", { keys: ["%t", "%m", "%s"] });
+    await rpc.request("applyColumnsToProfile", undefined);
+    expect(writeColumnPreferences).toHaveBeenCalledWith(
+      "/home/user/.config/wireshark/preferences",
+      [
+        { title: "Time", format: "%t" },
+        { title: "Number", format: "%m" },
+        { title: "Source", format: "%s" },
+      ],
+    );
   });
 });

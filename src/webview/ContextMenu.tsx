@@ -100,11 +100,14 @@ export function ContextMenu({
   y,
   items,
   onClose,
+  flipUp,
 }: {
   x: number;
   y: number;
   items: ContextMenuItem[];
   onClose: () => void;
+  /** Open above the anchor point instead of below (footer buttons). */
+  flipUp?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
@@ -129,10 +132,12 @@ export function ContextMenu({
     const rect = element.getBoundingClientRect();
     setPosition({
       x: Math.max(0, Math.min(x, window.innerWidth - rect.width)),
-      y: Math.max(0, Math.min(y, window.innerHeight - rect.height)),
+      y: flipUp
+        ? Math.max(0, y - rect.height)
+        : Math.max(0, Math.min(y, window.innerHeight - rect.height)),
     });
     element.focus();
-  }, [x, y]);
+  }, [x, y, flipUp]);
 
   useEffect(() => {
     const close = (event: Event) => {

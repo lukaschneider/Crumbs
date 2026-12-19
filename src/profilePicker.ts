@@ -2,6 +2,9 @@ import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import * as vscode from "vscode";
+import { parseFolders } from "./profilePreferences";
+
+export { parseFolders };
 
 /** A Wireshark configuration profile discovered on this machine. */
 export interface ProfileEntry {
@@ -94,28 +97,6 @@ export function parseProfiles(output: string): ProfileEntry[] {
     }
   }
   return sortEntries(entries);
-}
-
-/**
- * Extract the personal configuration folder from `tshark -G folders` output
- * (tab-delimited rows of a padded label and a path). Used to locate the
- * profiles directory on Wireshark versions without a profiles report.
- */
-export function parseFolders(output: string): string | undefined {
-  for (const line of output.split(/\r?\n/)) {
-    const fields = line.split("\t");
-    if (fields.length < 2) {
-      continue;
-    }
-    const label = fields[0].trim().replace(/:$/, "").toLowerCase();
-    if (label === "personal configuration") {
-      const directory = fields[1].trim();
-      if (directory) {
-        return directory;
-      }
-    }
-  }
-  return undefined;
 }
 
 /**

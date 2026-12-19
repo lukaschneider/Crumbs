@@ -28,6 +28,7 @@ declare global {
         text?: string;
         revision?: number;
         key?: string;
+        keys?: string[];
         frame?: number;
         mode?: string;
         operation?: string;
@@ -45,6 +46,7 @@ declare global {
           startIndex?: number;
           endIndex?: number;
           key?: string;
+          keys?: string[];
           frame?: number;
           mode?: string;
           operation?: string;
@@ -91,6 +93,7 @@ test.beforeEach(async ({ page }) => {
       });
     }
     const hidden: string[] = [];
+    let columnOrder: string[] | null = null;
     const numRows =
       scenario === "empty"
         ? 0
@@ -166,6 +169,7 @@ test.beforeEach(async ({ page }) => {
                       (column) => !hidden.includes(column.key),
                     ),
                     hiddenColumns: hidden.length,
+                    columnOrder,
                     colorCoding: !new URLSearchParams(location.search).has(
                       "no-colors",
                     ),
@@ -367,13 +371,48 @@ test.beforeEach(async ({ page }) => {
             0,
           );
           result = null;
+        } else if (message.method === "orderColumns") {
+          // Emulate the host: store the drag arrangement for the next init.
+          columnOrder = message.params?.keys ?? null;
+          result = null;
         } else if (message.method === "resetColumns") {
           hidden.length = 0;
+          columnOrder = null;
           for (let index = columns.length - 1; index >= 0; index--) {
             if (columns[index].kind === "temporary") {
               columns.splice(index, 1);
             }
           }
+          setTimeout(
+            () =>
+              window.postMessage(
+                { jsonrpc: "2.0", method: "columnsChanged" },
+                "*",
+              ),
+            0,
+          );
+          result = null;
+        } else if (message.method === "applyColumnsToProfile") {
+          // Emulate the host: the pane's layout becomes the profile's, so
+          // temporary columns turn into regular profile columns, the arranged
+          // order is kept, and the frame list reloads without the
+          // modified-layout indicator.
+          for (const column of columns) {
+            if (column.kind === "temporary") {
+              column.kind = "profile";
+            }
+          }
+          if (columnOrder) {
+            const order = columnOrder;
+            const position = new Map(order.map((key, index) => [key, index]));
+            columns.sort(
+              (a, b) =>
+                (position.get(a.key) ?? order.length) -
+                (position.get(b.key) ?? order.length),
+            );
+          }
+          columnOrder = null;
+          hidden.length = 0;
           setTimeout(
             () =>
               window.postMessage(
@@ -1098,8 +1137,8 @@ test("header context menu removes temporary columns and hides and resets profile
     "Time",
     "Source Port",
   ]);
-  // A temporary column offers Remove Column plus Reset Columns while the
-  // layout is dirty, not Hide Column.
+  // A temporary column offers Remove Column plus Reset Columns and Apply to
+  // Wireshark Profile while the layout is dirty, not Hide Column.
   await page
     .getByRole("columnheader", { name: "Source Port" })
     .click({ button: "right" });
@@ -1108,6 +1147,7 @@ test("header context menu removes temporary columns and hides and resets profile
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Remove Column",
     "Reset Columns",
+    "Apply to Wireshark Profile",
   ]);
   await menu.getByRole("menuitem", { name: "Remove Column" }).click();
   await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
@@ -1121,7 +1161,8 @@ test("header context menu removes temporary columns and hides and resets profile
   ]);
   await page.getByRole("menuitem", { name: "Hide Column" }).click();
   await expect(headers).toHaveText(["Number", "Time"]);
-  // With a hidden column the menu gains Reset Columns behind a separator.
+  // With a hidden column the menu gains Reset Columns and Apply to Wireshark
+  // Profile behind a separator.
   await page
     .getByRole("columnheader", { name: "Number" })
     .click({ button: "right" });
@@ -1129,10 +1170,42 @@ test("header context menu removes temporary columns and hides and resets profile
   await expect(resetMenu.getByRole("menuitem")).toHaveText([
     "Hide Column",
     "Reset Columns",
+    "Apply to Wireshark Profile",
   ]);
   await expect(resetMenu.getByRole("separator")).toBeVisible();
   await resetMenu.getByRole("menuitem", { name: "Reset Columns" }).click();
   await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
+});
+
+test("the header context menu applies columns to the profile", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=temporary-column");
+  const indicator = page.getByRole("button", {
+    name: "Column layout options",
+  });
+  const header = page.getByRole("columnheader", { name: "Source Port" });
+  await expect(header).toHaveClass(/temporary-column/);
+  await page
+    .getByRole("columnheader", { name: "tcp.port" })
+    .click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Apply to Wireshark Profile" })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.crumbsMessages.filter(
+            (message) => message.method === "applyColumnsToProfile",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  // The frame list reloaded from the profile: the column is a regular
+  // profile column now and the indicator cleared.
+  await expect(header).not.toHaveClass(/temporary-column/);
+  await expect(indicator).toHaveCount(0);
 });
 
 test("the header context menu supports keyboard navigation and Escape", async ({
@@ -1285,7 +1358,7 @@ test("the cell menu disables filter options for unfilterable columns", async ({
   );
 });
 
-test("hiding and resetting columns preserves the user's arrangement", async ({
+test("hiding and resetting columns restores the profile layout and order", async ({
   page,
 }) => {
   await page.goto("/list?scenario=reorder");
@@ -1298,12 +1371,64 @@ test("hiding and resetting columns preserves the user's arrangement", async ({
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "Hide Column" }).click();
   await expect(headers).toHaveText(["Time", "tcp.port"]);
-  // Resetting brings the column back at its arranged position.
+  // Resetting restores the profile's columns in the profile's order.
   await page
     .getByRole("columnheader", { name: "Time" })
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "Reset Columns" }).click();
-  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
+});
+
+test("moving columns flags the layout and reset restores the order", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const indicator = page.getByRole("button", {
+    name: "Column layout options",
+  });
+  await expect(indicator).toHaveCount(0);
+  await dragColumnBefore(page, "Time", "Number");
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Time",
+    "Number",
+    "tcp.port",
+  ]);
+  // The drag counts as a modified layout.
+  await expect(indicator).toBeVisible();
+  await indicator.hover();
+  await expect(page.locator(".crumbs-tooltip")).toContainText("reordered");
+  // Reset Columns from the footer menu restores the profile's order.
+  await indicator.click();
+  await page.getByRole("menuitem", { name: "Reset Columns" }).click();
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+  ]);
+  await expect(indicator).toHaveCount(0);
+});
+
+test("applying columns to the profile keeps the arranged order", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const indicator = page.getByRole("button", {
+    name: "Column layout options",
+  });
+  await dragColumnBefore(page, "Time", "Number");
+  await expect(indicator).toBeVisible();
+  await indicator.click();
+  await page
+    .getByRole("menuitem", { name: "Apply to Wireshark Profile" })
+    .click();
+  // The profile now has the arranged order; the reloaded frame list matches
+  // and the modified-layout indicator clears.
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Time",
+    "Number",
+    "tcp.port",
+  ]);
+  await expect(indicator).toHaveCount(0);
 });
 
 test("hidden columns survive a profile switch in the same pane", async ({
@@ -1324,11 +1449,11 @@ test("hidden columns survive a profile switch in the same pane", async ({
   ).toBeVisible();
 });
 
-test("the footer flags modified columns and resets them on click", async ({
+test("the footer flags modified columns and resets them from a menu", async ({
   page,
 }, testInfo) => {
   const indicator = page.getByRole("button", {
-    name: "Reset columns to profile default",
+    name: "Column layout options",
   });
   await page.goto("/list");
   await expect(indicator).toHaveCount(0);
@@ -1342,8 +1467,23 @@ test("the footer flags modified columns and resets them on click", async ({
     path: testInfo.outputPath("columns-dirty-footer.png"),
     clip: { x: 450, y: 480, width: 550, height: 120 },
   });
-  // Clicking resets the layout to the profile default.
+  // Clicking opens a menu instead of resetting instantly.
   await indicator.click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "Reset Columns",
+    "Apply to Wireshark Profile",
+  ]);
+  // The menu opens above the footer button.
+  const menuBox = await menu.boundingBox();
+  const buttonBox = await indicator.boundingBox();
+  if (!menuBox || !buttonBox) {
+    throw new Error("menu or button not visible");
+  }
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(buttonBox.y + 1);
+  // Reset Columns restores the layout to the profile default.
+  await menu.getByRole("menuitem", { name: "Reset Columns" }).click();
   await expect(page.getByRole("columnheader")).toHaveText([
     "Number",
     "tcp.port",
@@ -1359,12 +1499,50 @@ test("the footer flags modified columns and resets them on click", async ({
   await indicator.hover();
   await expect(page.locator(".crumbs-tooltip")).toContainText("1 hidden");
   await indicator.click();
+  await page.getByRole("menuitem", { name: "Reset Columns" }).click();
   await expect(page.getByRole("columnheader")).toHaveText([
     "Number",
     "tcp.port",
     "Time",
   ]);
   await expect(indicator).toHaveCount(0);
+});
+
+test("applying columns to the profile refreshes the frame list", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=temporary-column");
+  const indicator = page.getByRole("button", {
+    name: "Column layout options",
+  });
+  const header = page.getByRole("columnheader", { name: "Source Port" });
+  await expect(header).toHaveClass(/temporary-column/);
+  await expect(indicator).toBeVisible();
+  await indicator.click();
+  await page
+    .getByRole("menuitem", { name: "Apply to Wireshark Profile" })
+    .click();
+  // The host was asked to persist the layout...
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.crumbsMessages.filter(
+            (message) => message.method === "applyColumnsToProfile",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  // ...and the frame list reloaded from the profile: the column is a regular
+  // profile column now and the modified-layout indicator is gone.
+  await expect(header).not.toHaveClass(/temporary-column/);
+  await expect(indicator).toHaveCount(0);
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+    "Source Port",
+  ]);
 });
 
 test("keeps the user's column order across reloads and appends new columns last", async ({

@@ -28,6 +28,8 @@ export interface InitResponse {
   columns: ColumnMeta[];
   /** Number of profile columns hidden by per-pane removals. */
   hiddenColumns: number;
+  /** The user's drag arrangement as column keys; null keeps the default order. */
+  columnOrder: string[] | null;
   colorCoding: boolean;
   profile: string;
   filterState: FilterState;
@@ -72,6 +74,8 @@ export type FrameListMethods = {
   filterHistory: (params: { remove?: string }) => string[];
   removeColumn: (params: { key: string }) => void;
   resetColumns: () => void;
+  orderColumns: (params: { keys: string[] }) => void;
+  applyColumnsToProfile: () => void;
   filterFromCell: (params: {
     key: string;
     frame: number;

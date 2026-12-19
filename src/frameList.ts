@@ -6,9 +6,18 @@ import {
 } from "json-rpc-2.0";
 import * as vscode from "vscode";
 import type CaptureSession from "./captureSession";
-import { buildColumns, type AddedColumn } from "./columnSetup";
+import {
+  buildColumns,
+  profileColumnEntries,
+  type AddedColumn,
+} from "./columnSetup";
 import { framePage } from "./framePaging";
 import type { FrameSelection } from "./frameSelection";
+import {
+  personalConfigDirectory,
+  preferencesFilePath,
+  writeColumnPreferences,
+} from "./profilePreferences";
 import type {
   FrameListMethods,
   FrameListWebviewMethods,
@@ -39,6 +48,8 @@ export default class FrameList {
   #applying = 0;
   #addedColumns: AddedColumn[] = [];
   #removedColumns: string[] = [];
+  /** The user's drag arrangement as column keys; null keeps the default order. */
+  #columnOrder: string[] | null = null;
   #columnFields: Record<`column${number}`, string | number> = {};
   #disposables: vscode.Disposable[] = [];
 
@@ -125,22 +136,54 @@ export default class FrameList {
       } else {
         this.#removedColumns.push(key);
       }
+      if (this.#columnOrder) {
+        this.#columnOrder = this.#columnOrder.filter(
+          (ordered) => ordered !== key,
+        );
+      }
       this.#initialized = undefined;
       this.#rpc.notify("columnsChanged", undefined);
     });
     this.#rpc.addMethod("resetColumns", () => {
       // Reset the pane's column layout to the profile default: unhide profile
-      // columns and drop temporary additions.
+      // columns, drop temporary additions, and restore the default order.
       if (
         this.#removedColumns.length === 0 &&
-        this.#addedColumns.length === 0
+        this.#addedColumns.length === 0 &&
+        this.#columnOrder === null
       ) {
         return;
       }
       this.#removedColumns = [];
       this.#addedColumns = [];
+      this.#columnOrder = null;
       this.#initialized = undefined;
       this.#rpc.notify("columnsChanged", undefined);
+    });
+    this.#rpc.addMethod("orderColumns", ({ keys }) => {
+      // The grid already shows this order; storing it must not remount the
+      // grid mid-interaction, so nothing is notified — the next init picks
+      // the arrangement up.
+      if (
+        !Array.isArray(keys) ||
+        !keys.every((key) => typeof key === "string")
+      ) {
+        throw new Error("Invalid column order");
+      }
+      this.#columnOrder = keys;
+      this.#initialized = undefined;
+    });
+    this.#rpc.addMethod("applyColumnsToProfile", async () => {
+      try {
+        await this.#applyColumnsToProfile();
+      } catch (error) {
+        // Same error surface as the tree view commands.
+        void vscode.window.showErrorMessage(
+          `Couldn’t apply columns to the Wireshark profile: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     });
     this.#rpc.addMethod(
       "filterFromCell",
@@ -307,6 +350,61 @@ export default class FrameList {
       this.#rpc.notify("profileChanged", { profile });
     }
     return { selected: true, profile, changed };
+  }
+
+  /**
+   * Persist the pane's column layout to its Wireshark profile: write the
+   * current column set (profile columns minus removals, plus temporary
+   * additions as custom columns) to the profile's preferences file, drop the
+   * per-pane overrides, and restart the session so the frame list reloads
+   * from the profile — additions render as regular profile columns and the
+   * modified-layout indicator clears. The active filter is re-applied.
+   */
+  async #applyColumnsToProfile() {
+    if (this.#disposed) {
+      return;
+    }
+    if (
+      this.#removedColumns.length === 0 &&
+      this.#addedColumns.length === 0 &&
+      this.#columnOrder === null
+    ) {
+      return;
+    }
+    const { status } = await this.session.load();
+    const entries = profileColumnEntries(
+      status,
+      this.#removedColumns,
+      this.#addedColumns,
+      this.#columnOrder,
+    );
+    const config = vscode.workspace.getConfiguration(
+      "crumbs",
+      this.session.uri,
+    );
+    const tsharkPath =
+      config.get<string>("tshark", "tshark").trim() || "tshark";
+    const directory = await personalConfigDirectory(tsharkPath);
+    const file = preferencesFilePath(directory, this.session.profile);
+    await writeColumnPreferences(file, entries);
+    // The profile now matches the pane: drop the overrides and restart so
+    // sharkd reads the written preferences.
+    this.#removedColumns = [];
+    this.#addedColumns = [];
+    this.#columnOrder = null;
+    const previousFilter = this.#filter.filter;
+    this.#reset();
+    if (previousFilter && !this.#disposed) {
+      try {
+        await this.#applyFilter(previousFilter);
+      } catch (error) {
+        // The filter may reference fields unavailable in the new column set.
+        this.session.reportError(error);
+      }
+    }
+    if (!this.#disposed) {
+      this.#rpc.notify("columnsChanged", undefined);
+    }
   }
 
   /**
@@ -481,6 +579,7 @@ export default class FrameList {
               hiddenColumns: columns.hidden,
               colorCoding: config.get("colorCoding", true),
               profile: this.session.profile,
+              columnOrder: this.#columnOrder,
             };
           } catch (error) {
             this.session.reportError(error);

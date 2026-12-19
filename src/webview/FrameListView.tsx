@@ -80,6 +80,10 @@ const navigationKeys: Record<string, string> = {
   l: "ArrowRight",
 };
 /** The tree view's filter operations, mirrored for frame-list cells. */
+function sameKeys(a: string[], b: string[]) {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
 const CELL_FILTER_OPERATIONS: { id: FilterOperation; label: string }[] = [
   { id: "selected", label: "Selected" },
   { id: "not", label: "Not selected" },
@@ -177,9 +181,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   const filterRef = useRef(filter);
   const [api, setApi] = useState<GridApi<GridRow> | null>(null);
   const initRef = useRef<InitResponse | null>(null);
-  // Latest user column arrangement, keyed by header name so it survives any
-  // grid remount (resets, error recovery, empty-result cycles).
+  // Latest user column arrangement as column keys, so it survives any grid
+  // remount (resets, error recovery, empty-result cycles). A write-through
+  // cache of what was reported to the host; init.columnOrder catches up on
+  // the next init.
   const columnOrder = useRef<string[] | null>(null);
+  // Latest visual column order as keys, for the modified-layout indicator.
+  const [visualKeys, setVisualKeys] = useState<string[] | null>(null);
   // Auto-size once per grid instance; a re-fired firstDataRendered (e.g. on
   // filter changes) must not wipe manually resized widths.
   const autoSizedApi = useRef<GridApi<GridRow> | null>(null);
@@ -194,6 +202,10 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     kind: "header" | "cell";
     value?: string;
     frame?: number;
+  } | null>(null);
+  const [columnsMenu, setColumnsMenu] = useState<{
+    x: number;
+    y: number;
   } | null>(null);
   const acceptFilter = useCallback((next: FilterState) => {
     if (filterRef.current && next.revision <= filterRef.current.revision) {
@@ -210,27 +222,43 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     setApi(null);
     setReady(false);
     setMenu(null);
+    setColumnsMenu(null);
+    // The next init carries the host's arrangement (kept across profile
+    // switches, cleared by reset and apply).
+    columnOrder.current = null;
+    setVisualKeys(null);
     setAttempt((previous) => previous + 1);
     setError(null);
   }, []);
   useEffect(() => {
     initRef.current = init;
   }, [init]);
-  // Capture the arrangement on user column actions so any later remount can
-  // restore it. A destroying grid must never break the triggering interaction.
-  const captureColumnOrder = useCallback((grid: GridApi<GridRow>) => {
-    if (grid.isDestroyed()) {
-      return;
-    }
-    try {
-      columnOrder.current = grid
-        .getColumnState()
-        .map((state) => initRef.current?.columns[Number(state.colId)]?.header)
-        .filter((header): header is string => Boolean(header));
-    } catch {
-      // Ignore: the arrangement simply is not captured this time.
-    }
-  }, []);
+  // Report the arrangement to the host so it survives remounts, resets and
+  // profile applies; the grid keeps its visual order either way. A destroying
+  // grid must never break the triggering interaction.
+  const reportColumnOrder = useCallback(
+    (grid: GridApi<GridRow>) => {
+      if (grid.isDestroyed() || !initRef.current) {
+        return;
+      }
+      try {
+        const keys = grid
+          .getColumnState()
+          .map((state) => initRef.current?.columns[Number(state.colId)]?.key)
+          .filter((key): key is string => key !== undefined);
+        columnOrder.current = keys;
+        setVisualKeys(keys);
+        void Promise.resolve(rpc.request("orderColumns", { keys })).catch(
+          () => {
+            // Best-effort sync: the grid keeps its visual order regardless.
+          },
+        );
+      } catch {
+        // Ignore: the arrangement simply is not captured this time.
+      }
+    },
+    [rpc],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retrying must reinitialize the same RPC connection.
   useEffect(() => {
     let active = true;
@@ -273,20 +301,24 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
       return;
     }
     // Render columns directly in the restored order: setting default-order
-    // defs and reordering afterwards would visibly jump.
-    const order = columnOrder.current;
+    // defs and reordering afterwards would visibly jump. The ref is a
+    // write-through cache; init.columnOrder catches up on the next init.
+    const saved = columnOrder.current ?? init.columnOrder;
     let indices = init.columns.map((_, index) => index);
-    if (order) {
-      const indexByHeader = new Map(
-        init.columns.map((column, index) => [column.header, index] as const),
+    if (saved) {
+      const indexByKey = new Map(
+        init.columns.map((column, index) => [column.key, index] as const),
       );
-      const saved = order
-        .map((header) => indexByHeader.get(header))
+      const restored = saved
+        .map((key) => indexByKey.get(key))
         .filter((index): index is number => index !== undefined);
-      const savedSet = new Set(saved);
+      const restoredSet = new Set(restored);
       // Columns without a saved position (new profile columns, additions)
       // follow the restored ones in their default relative order.
-      indices = [...saved, ...indices.filter((index) => !savedSet.has(index))];
+      indices = [
+        ...restored,
+        ...indices.filter((index) => !restoredSet.has(index)),
+      ];
     }
     api.setGridOption(
       "columnDefs",
@@ -307,6 +339,7 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
         };
       }),
     );
+    setVisualKeys(indices.map((index) => init.columns[index].key));
   }, [api, init]);
   useEffect(() => {
     if (!api || api.isDestroyed() || !init || !filter || !filter.numRows) {
@@ -460,10 +493,20 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   const temporaryCount = init.columns.filter(
     (column) => column.kind === "temporary",
   ).length;
-  const columnsDirty = init.hiddenColumns > 0 || temporaryCount > 0;
+  // A drag arrangement counts as a modified layout until it is reset or
+  // applied to the profile.
+  const orderModified =
+    visualKeys !== null &&
+    !sameKeys(
+      visualKeys,
+      init.columns.map((column) => column.key),
+    );
+  const columnsDirty =
+    init.hiddenColumns > 0 || temporaryCount > 0 || orderModified;
   const dirtyDetails = [
     init.hiddenColumns > 0 ? `${init.hiddenColumns} hidden` : "",
     temporaryCount > 0 ? `${temporaryCount} temporary` : "",
+    orderModified ? "reordered" : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -513,11 +556,17 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
         });
       }
       if (columnsDirty) {
-        menuItems.push({
-          label: "Reset Columns",
-          separatorBefore: true,
-          onSelect: () => action(rpc.request("resetColumns")),
-        });
+        menuItems.push(
+          {
+            label: "Reset Columns",
+            separatorBefore: true,
+            onSelect: () => action(rpc.request("resetColumns")),
+          },
+          {
+            label: "Apply to Wireshark Profile",
+            onSelect: () => action(rpc.request("applyColumnsToProfile")),
+          },
+        );
       }
     }
   }
@@ -685,17 +734,7 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                     event.api.autoSizeAllColumns();
                   }
                 }}
-                onColumnMoved={(event) => captureColumnOrder(event.api)}
-                onColumnPinned={(event) => captureColumnOrder(event.api)}
-                onColumnVisible={(event) => captureColumnOrder(event.api)}
-                onColumnResized={(event) => {
-                  // Auto-sizing on mount must not overwrite the remembered
-                  // arrangement: it would forget columns that are temporarily
-                  // absent (hidden, or missing from another profile).
-                  if (event.finished && event.source !== "autosizeColumns") {
-                    captureColumnOrder(event.api);
-                  }
-                }}
+                onColumnMoved={(event) => reportColumnOrder(event.api)}
                 onGridReady={(event) => setApi(event.api)}
                 rowHeight={30}
                 rowModelType="infinite"
@@ -715,13 +754,17 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
         </div>
         {columnsDirty ? (
           <Tooltip
-            text={`Column layout modified (${dirtyDetails}) — click to reset`}
+            text={`Column layout modified (${dirtyDetails}) — click to reset or apply to the Wireshark profile`}
           >
             <button
               type="button"
               className="columns-dirty"
-              aria-label="Reset columns to profile default"
-              onClick={() => action(rpc.request("resetColumns"))}
+              aria-label="Column layout options"
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setColumnsMenu({ x: rect.left, y: rect.top });
+              }}
             >
               <svg
                 width="12"
@@ -782,6 +825,24 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
           y={menu.y}
           items={menuItems}
           onClose={() => setMenu(null)}
+        />
+      ) : null}
+      {columnsMenu ? (
+        <ContextMenu
+          x={columnsMenu.x}
+          y={columnsMenu.y}
+          flipUp
+          items={[
+            {
+              label: "Reset Columns",
+              onSelect: () => action(rpc.request("resetColumns")),
+            },
+            {
+              label: "Apply to Wireshark Profile",
+              onSelect: () => action(rpc.request("applyColumnsToProfile")),
+            },
+          ]}
+          onClose={() => setColumnsMenu(null)}
         />
       ) : null}
     </div>

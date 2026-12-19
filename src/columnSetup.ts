@@ -1,12 +1,12 @@
 import type { InfoResponse, StatusResponse } from "./types/sharkd";
 import type { ColumnMeta } from "./types/frameList";
+import type { ProfileColumnEntry } from "./profilePreferences";
 import { isFilterable } from "./cellFilter";
 
 export interface AddedColumn {
   title: string;
   field: string;
 }
-
 export interface ColumnSetup {
   columns: ColumnMeta[];
   fields: Record<`column${number}`, string | number>;
@@ -108,4 +108,56 @@ export function buildColumns(
     target++;
   });
   return { columns, fields, hidden: profile.length - visible.length };
+}
+
+/**
+ * The column set to persist to a Wireshark profile: the profile's columns
+ * minus the pane's removals, plus the pane's temporary additions as custom
+ * columns, in the user's drag arrangement when one was reported (columns
+ * without a saved position follow in their default relative order).
+ * Additions become "%Cus:field:0:R" — occurrence 0 shows all occurrences and
+ * R is the default display, matching the "field:0" the frames RPC receives
+ * for them today. Keys derive exactly like buildColumns so removals match.
+ */
+export function profileColumnEntries(
+  status: StatusResponse,
+  removed: readonly string[],
+  added: readonly AddedColumn[],
+  order: readonly string[] | null,
+): ProfileColumnEntry[] {
+  const headers = status.columns ?? [];
+  const infos = status.column_info ?? [];
+  if (infos.length !== headers.length) {
+    throw new Error("Inconsistent column info from sharkd");
+  }
+  const keyed: (ProfileColumnEntry & { key: string })[] = [];
+  headers.forEach((header, index) => {
+    const info = infos[index];
+    const format = info.format;
+    const key = format.startsWith("%Cus:")
+      ? format.slice("%Cus:".length)
+      : format;
+    if (removed.includes(key)) {
+      return;
+    }
+    keyed.push({ key, title: info.title || header, format });
+  });
+  for (const column of added) {
+    keyed.push({
+      key: column.field,
+      title: column.title,
+      format: `%Cus:${column.field}:0:R`,
+    });
+  }
+  if (order) {
+    // Stable sort: arranged columns first in their saved positions, the rest
+    // keep their default relative order at the end.
+    const position = new Map(order.map((key, index) => [key, index]));
+    keyed.sort(
+      (a, b) =>
+        (position.get(a.key) ?? order.length) -
+        (position.get(b.key) ?? order.length),
+    );
+  }
+  return keyed.map(({ title, format }) => ({ title, format }));
 }
