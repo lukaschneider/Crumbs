@@ -5,11 +5,22 @@ import type {
   FilterValidation,
 } from "./displayFilter";
 
+export interface ColumnMeta {
+  /**
+   * Stable identity for per-pane overrides: the column format for profile
+   * columns, the field reference for temporary additions. Empty when sharkd
+   * did not report the column's format, in which case it cannot be hidden.
+   */
+  key: string;
+  header: string;
+  kind: "profile" | "temporary";
+}
+
 export interface InitResponse {
   numRows: number;
-  columnHeaders: string[];
-  /** Number of trailing headers that are session-only additions. */
-  temporaryColumns: number;
+  columns: ColumnMeta[];
+  /** Number of profile columns hidden by per-pane removals. */
+  hiddenColumns: number;
   colorCoding: boolean;
   profile: string;
   filterState: FilterState;
@@ -52,6 +63,8 @@ export type FrameListMethods = {
   }) => FilterCompletions;
   applyFilter: (params: { filter: string }) => FilterState;
   filterHistory: (params: { remove?: string }) => string[];
+  removeColumn: (params: { key: string }) => void;
+  resetColumns: () => void;
 };
 
 export type FrameListWebviewMethods = {

@@ -25,6 +25,8 @@ import type { FilterState } from "../types/displayFilter";
 import { toGridRow, type GridRow } from "./frameListModel";
 import { EmptyState } from "./EmptyState";
 import { FilterBar } from "./FilterBar";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { Tooltip, tooltipStyles } from "./Tooltip";
 import { type CaptureError, describeCaptureError } from "./captureError";
 
 declare const process: { env: Record<string, string> };
@@ -176,6 +178,11 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   const [retrying, setRetrying] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    column: number;
+  } | null>(null);
   const acceptFilter = useCallback((next: FilterState) => {
     if (filterRef.current && next.revision <= filterRef.current.revision) {
       return;
@@ -190,6 +197,7 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     setInit(null);
     setApi(null);
     setReady(false);
+    setMenu(null);
     setAttempt((previous) => previous + 1);
     setError(null);
   }, []);
@@ -199,14 +207,13 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
   // Capture the arrangement on user column actions so any later remount can
   // restore it. A destroying grid must never break the triggering interaction.
   const captureColumnOrder = useCallback((grid: GridApi<GridRow>) => {
-    const headers = initRef.current?.columnHeaders ?? [];
     if (grid.isDestroyed()) {
       return;
     }
     try {
       columnOrder.current = grid
         .getColumnState()
-        .map((state) => headers[Number(state.colId)])
+        .map((state) => initRef.current?.columns[Number(state.colId)]?.header)
         .filter((header): header is string => Boolean(header));
     } catch {
       // Ignore: the arrangement simply is not captured this time.
@@ -256,10 +263,10 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     // Render columns directly in the restored order: setting default-order
     // defs and reordering afterwards would visibly jump.
     const order = columnOrder.current;
-    let indices = init.columnHeaders.map((_, index) => index);
+    let indices = init.columns.map((_, index) => index);
     if (order) {
       const indexByHeader = new Map(
-        init.columnHeaders.map((header, index) => [header, index] as const),
+        init.columns.map((column, index) => [column.header, index] as const),
       );
       const saved = order
         .map((header) => indexByHeader.get(header))
@@ -272,11 +279,10 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     api.setGridOption(
       "columnDefs",
       indices.map((index) => {
-        const header = init.columnHeaders[index];
-        const temporary =
-          index >= init.columnHeaders.length - init.temporaryColumns;
+        const column = init.columns[index];
+        const temporary = column.kind === "temporary";
         return {
-          headerName: header,
+          headerName: column.header,
           colId: String(index),
           sortable: false,
           valueGetter: ({ data }) => data?.values[index],
@@ -438,6 +444,45 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
       />
     );
   }
+  const menuColumn = menu ? init.columns[menu.column] : undefined;
+  const temporaryCount = init.columns.filter(
+    (column) => column.kind === "temporary",
+  ).length;
+  const columnsDirty = init.hiddenColumns > 0 || temporaryCount > 0;
+  const dirtyDetails = [
+    init.hiddenColumns > 0 ? `${init.hiddenColumns} hidden` : "",
+    temporaryCount > 0 ? `${temporaryCount} temporary` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const menuItems: ContextMenuItem[] = [];
+  if (menu && menuColumn) {
+    // The host refuses to remove the last remaining column; mirror that here.
+    const last = init.columns.length < 2;
+    if (menuColumn.kind === "temporary") {
+      menuItems.push({
+        label: "Remove Column",
+        disabled: last,
+        onSelect: () =>
+          action(rpc.request("removeColumn", { key: menuColumn.key })),
+      });
+    } else {
+      menuItems.push({
+        label: "Hide Column",
+        // Columns without a reported format have no stable key to hide by.
+        disabled: last || !menuColumn.key,
+        onSelect: () =>
+          action(rpc.request("removeColumn", { key: menuColumn.key })),
+      });
+    }
+    if (columnsDirty) {
+      menuItems.push({
+        label: "Reset Columns",
+        separatorBefore: true,
+        onSelect: () => action(rpc.request("resetColumns")),
+      });
+    }
+  }
   return (
     <div
       data-vscode-context='{"preventDefaultContextMenuItems":true}'
@@ -445,8 +490,12 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
     >
       <style>{`
       ${rowStyles}
-      .frame-footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--vscode-editorGroup-border); }
-      .frame-count { padding: 5px 12px; font: 12px var(--vscode-font-family); color: var(--vscode-descriptionForeground); }
+      ${tooltipStyles}
+      .frame-footer { flex: none; display: flex; align-items: center; border-top: 1px solid var(--vscode-editorGroup-border); }
+      .frame-count { margin-right: auto; padding: 5px 12px; font: 12px var(--vscode-font-family); color: var(--vscode-descriptionForeground); }
+      .columns-dirty { flex: none; display: flex; align-items: center; border: 0; border-radius: 3px; margin: 2px 0 2px 4px; padding: 2px 4px; background: transparent; color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground, #cca700)); cursor: pointer; }
+      .columns-dirty:hover { background: var(--vscode-toolbar-hoverBackground); }
+      .columns-dirty svg { display: block; }
       .profile-button { flex: none; display: flex; align-items: center; gap: 5px; max-width: 45%; overflow: hidden; border: 0; border-radius: 3px; margin: 2px 4px; padding: 2px 7px; background: transparent; color: var(--vscode-foreground); cursor: pointer; font: 12px var(--vscode-font-family); }
       .profile-button:hover { background: var(--vscode-toolbar-hoverBackground); }
       .profile-button:disabled { opacity: .5; cursor: default; }
@@ -485,8 +534,34 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                 />
               </div>
             )}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: The wrapper only delegates header right-clicks to the column menu; AG Grid owns the interactive roles inside. */}
             <div
               className="frame-list-grid"
+              onContextMenu={(event) => {
+                const target = event.target;
+                if (!(target instanceof HTMLElement)) {
+                  return;
+                }
+                // col-id is the column's index in init.columns, independent
+                // of the user's drag arrangement.
+                const colId = target
+                  .closest(".ag-header-cell")
+                  ?.getAttribute("col-id");
+                const index =
+                  colId === null || colId === undefined
+                    ? Number.NaN
+                    : Number(colId);
+                if (!Number.isInteger(index) || !init.columns[index]) {
+                  return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                setMenu({
+                  x: event.clientX,
+                  y: event.clientY,
+                  column: index,
+                });
+              }}
               onKeyDownCapture={(event) => {
                 const key = navigationKeys[event.key];
                 if (
@@ -559,7 +634,10 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
                 onColumnPinned={(event) => captureColumnOrder(event.api)}
                 onColumnVisible={(event) => captureColumnOrder(event.api)}
                 onColumnResized={(event) => {
-                  if (event.finished) {
+                  // Auto-sizing on mount must not overwrite the remembered
+                  // arrangement: it would forget columns that are temporarily
+                  // absent (hidden, or missing from another profile).
+                  if (event.finished && event.source !== "autosizeColumns") {
                     captureColumnOrder(event.api);
                   }
                 }}
@@ -580,32 +658,77 @@ export function FrameListView({ rpc }: { rpc: Rpc }) {
           {filter.numRows.toLocaleString()} of {init.numRows.toLocaleString()}{" "}
           packets{filter.filter ? " · Filter active" : ""}
         </div>
-        <button
-          className="profile-button"
-          type="button"
-          disabled={selecting}
-          onClick={() => {
-            void chooseProfile();
-          }}
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            aria-hidden="true"
-            focusable="false"
+        {columnsDirty ? (
+          <Tooltip
+            text={`Column layout modified (${dirtyDetails}) — click to reset`}
           >
-            <path d="M2 4h6M11 4h3M2 12h3M8 12h6" />
-            <circle cx="9.5" cy="4" r="1.5" />
-            <circle cx="6.5" cy="12" r="1.5" />
-          </svg>
-          <span>{init.profile || "Default"}</span>
-        </button>
+            <button
+              type="button"
+              className="columns-dirty"
+              aria-label="Reset columns to profile default"
+              onClick={() => action(rpc.request("resetColumns"))}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <rect
+                  x="2"
+                  y="3"
+                  width="12"
+                  height="10"
+                  rx="2"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M6.5 3v10M10.5 3v10"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+              </svg>
+            </button>
+          </Tooltip>
+        ) : null}
+        <Tooltip text="Wireshark profile for this pane — click to change">
+          <button
+            className="profile-button"
+            type="button"
+            disabled={selecting}
+            onClick={() => {
+              void chooseProfile();
+            }}
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="8" cy="5.25" r="2.75" />
+              <path d="M3.5 13.5a4.5 4.5 0 0 1 9 0" />
+            </svg>
+            <span>{init.profile || "Default"}</span>
+          </button>
+        </Tooltip>
       </div>
+      {menu && menuColumn ? (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
     </div>
   );
 }

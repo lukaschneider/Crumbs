@@ -21,6 +21,13 @@ vi.mock("../src/profilePicker", async (importOriginal) => {
   return { ...actual, selectProfile: vi.fn() };
 });
 
+// Column metadata the mock session's status reports: formats %m, %t, %s.
+const profileColumns = [
+  { key: "%m", header: "Number", kind: "profile" },
+  { key: "%t", header: "Time", kind: "profile" },
+  { key: "%s", header: "Source", kind: "profile" },
+];
+
 function editor(
   request = vi.fn().mockResolvedValue([]),
   shared?: {
@@ -180,7 +187,10 @@ describe("frame list RPC", () => {
       expect.objectContaining({ method: "columnsChanged" }),
     );
     expect(await rpc.request("init", undefined)).toMatchObject({
-      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
     });
     subscriptions.forEach((disposable) => {
       disposable.dispose();
@@ -385,8 +395,11 @@ describe("frame list RPC", () => {
       expect.objectContaining({ method: "columnsChanged" }),
     );
     expect(await rpc.request("init", undefined)).toMatchObject({
-      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
-      temporaryColumns: 1,
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
+      hiddenColumns: 0,
     });
     await rpc.request("frames", { startIndex: 0, endIndex: 100 });
     expect(request).toHaveBeenLastCalledWith("frames", {
@@ -403,8 +416,11 @@ describe("frame list RPC", () => {
     await list.addColumn("udp.srcport");
     await list.addColumn("udp.srcport");
     expect(await rpc.request("init", undefined)).toMatchObject({
-      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
-      temporaryColumns: 1,
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
+      hiddenColumns: 0,
     });
   });
   it("titles added columns with the readable field name from sharkd", async () => {
@@ -421,7 +437,10 @@ describe("frame list RPC", () => {
       field: "udp.srcport",
     });
     expect(await rpc.request("init", undefined)).toMatchObject({
-      columnHeaders: ["Number", "Time", "Source", "Source Port"],
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "Source Port", kind: "temporary" },
+      ],
     });
   });
   it("falls back to the field reference when no readable name exists", async () => {
@@ -433,7 +452,108 @@ describe("frame list RPC", () => {
     await rpc.request("init", undefined);
     await list.addColumn("udp.srcport");
     expect(await rpc.request("init", undefined)).toMatchObject({
-      columnHeaders: ["Number", "Time", "Source", "udp.srcport"],
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
+    });
+  });
+  it("hides a profile column per pane and reloads without it", async () => {
+    const { rpc, request, panel } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("removeColumn", { key: "%t" });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: [profileColumns[0], profileColumns[2]],
+      hiddenColumns: 1,
+    });
+    await rpc.request("frames", { startIndex: 0, endIndex: 100 });
+    expect(request).toHaveBeenLastCalledWith("frames", {
+      limit: 100,
+      column0: 0,
+      column1: 2,
+    });
+  });
+  it("removes a temporary column again", async () => {
+    const { rpc, request, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("removeColumn", { key: "udp.srcport" });
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      hiddenColumns: 0,
+    });
+    // Without overrides sharkd uses the profile defaults again.
+    await rpc.request("frames", { startIndex: 0, endIndex: 100 });
+    expect(request).toHaveBeenLastCalledWith("frames", { limit: 100 });
+  });
+  it("restores hidden profile columns with resetColumns", async () => {
+    const { rpc, request } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("removeColumn", { key: "%t" });
+    await rpc.request("resetColumns", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      hiddenColumns: 0,
+    });
+    await rpc.request("frames", { startIndex: 0, endIndex: 100 });
+    expect(request).toHaveBeenLastCalledWith("frames", { limit: 100 });
+  });
+  it("resetColumns also drops temporary columns", async () => {
+    const { rpc, request, list } = editor();
+    await rpc.request("init", undefined);
+    await list.addColumn("udp.srcport");
+    await rpc.request("resetColumns", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: profileColumns,
+      hiddenColumns: 0,
+    });
+    await rpc.request("frames", { startIndex: 0, endIndex: 100 });
+    expect(request).toHaveBeenLastCalledWith("frames", { limit: 100 });
+  });
+  it("does not reload when resetting without column overrides", async () => {
+    const { rpc, panel } = editor();
+    await rpc.request("init", undefined);
+    panel.webview.postMessage.mockClear();
+    await rpc.request("resetColumns", undefined);
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "columnsChanged" }),
+    );
+  });
+  it("keeps hidden columns across retries and profile switches", async () => {
+    const { rpc, session } = editor();
+    await rpc.request("init", undefined);
+    await rpc.request("removeColumn", { key: "%t" });
+    await rpc.request("retry", undefined);
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      hiddenColumns: 1,
+    });
+    vi.mocked(selectProfile).mockResolvedValue("Classic");
+    await rpc.request("selectProfile", undefined);
+    expect(session.setProfile).toHaveBeenCalledWith("Classic");
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: [profileColumns[0], profileColumns[2]],
+      hiddenColumns: 1,
+    });
+  });
+  it("refuses to remove the last remaining column or unknown keys", async () => {
+    const { rpc } = editor();
+    await rpc.request("init", undefined);
+    await expect(rpc.request("removeColumn", { key: "%nope" })).rejects.toThrow(
+      "Unknown column",
+    );
+    await rpc.request("removeColumn", { key: "%m" });
+    await rpc.request("removeColumn", { key: "%t" });
+    await expect(rpc.request("removeColumn", { key: "%s" })).rejects.toThrow(
+      "last remaining column",
+    );
+    // Re-hiding an already hidden column is a silent no-op.
+    await rpc.request("removeColumn", { key: "%m" });
+    expect(await rpc.request("init", undefined)).toMatchObject({
+      columns: [profileColumns[2]],
+      hiddenColumns: 2,
     });
   });
   it("does not restart when the chosen profile is already active", async () => {
@@ -462,8 +582,8 @@ describe("frame list RPC", () => {
     expect(panel.webview.html).toContain("defer");
     expect(await rpc.request("init", undefined)).toEqual({
       numRows: 10,
-      columnHeaders: ["Number", "Time", "Source"],
-      temporaryColumns: 0,
+      columns: profileColumns,
+      hiddenColumns: 0,
       colorCoding: true,
       profile: "",
       filterState: { filter: "", revision: 0, numRows: 10 },

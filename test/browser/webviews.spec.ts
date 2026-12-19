@@ -27,6 +27,7 @@ declare global {
         filter?: string;
         text?: string;
         revision?: number;
+        key?: string;
       };
     }[];
     acquireVsCodeApi: () => {
@@ -40,6 +41,7 @@ declare global {
           remove?: string;
           startIndex?: number;
           endIndex?: number;
+          key?: string;
         };
       }) => void;
     };
@@ -55,11 +57,25 @@ test.beforeEach(async ({ page }) => {
     window.crumbsResetCount = 0;
     let retried = false;
     let profile = "";
-    let extraColumn = false;
     let applied = "";
     let revision = 0;
     let history = ["dns", "tcp.port == 80"];
     const scenario = new URLSearchParams(location.search).get("scenario");
+    // Emulate the extension's per-pane column overrides: profile columns are
+    // hidden by key, temporary columns removed outright.
+    const columns = [
+      { key: "number", header: "Number", kind: "profile" },
+      { key: "port", header: "tcp.port", kind: "profile" },
+      { key: "time", header: "Time", kind: "profile" },
+    ];
+    if (scenario === "temporary-column") {
+      columns.push({
+        key: "srcport",
+        header: "Source Port",
+        kind: "temporary",
+      });
+    }
+    const hidden: string[] = [];
     const numRows =
       scenario === "empty"
         ? 0
@@ -131,11 +147,10 @@ test.beforeEach(async ({ page }) => {
                       numRows,
                     },
                     history,
-                    columnHeaders:
-                      extraColumn || scenario === "temporary-column"
-                        ? ["Number", "tcp.port", "Time", "Source Port"]
-                        : ["Number", "tcp.port", "Time"],
-                    temporaryColumns: scenario === "temporary-column" ? 1 : 0,
+                    columns: columns.filter(
+                      (column) => !hidden.includes(column.key),
+                    ),
+                    hiddenColumns: hidden.length,
                     colorCoding: !new URLSearchParams(location.search).has(
                       "no-colors",
                     ),
@@ -184,11 +199,19 @@ test.beforeEach(async ({ page }) => {
                 (row) =>
                   !applied || (applied.includes("443") && row.num === 10),
               )
-              .map((row) =>
-                extraColumn || scenario === "temporary-column"
-                  ? { ...row, c: [...row.c, "53"] }
-                  : row,
-              ),
+              .map((row) => {
+                // One value per column; hidden columns drop their value.
+                const values = [...row.c];
+                while (values.length < columns.length) {
+                  values.push("53");
+                }
+                return {
+                  ...row,
+                  c: values.filter(
+                    (_, index) => !hidden.includes(columns[index].key),
+                  ),
+                };
+              }),
           };
         } else if (message.method === "validateFilter") {
           const filter = message.params?.filter ?? "";
@@ -272,9 +295,16 @@ test.beforeEach(async ({ page }) => {
           } else {
             const changed = profile !== "Classic";
             profile = "Classic";
-            if (scenario === "reorder") {
+            if (
+              scenario === "reorder" &&
+              !columns.some((column) => column.key === "srcport")
+            ) {
               // Emulate a profile with an additional column.
-              extraColumn = true;
+              columns.push({
+                key: "srcport",
+                header: "Source Port",
+                kind: "profile",
+              });
             }
             if (changed) {
               retried = true;
@@ -294,6 +324,40 @@ test.beforeEach(async ({ page }) => {
             }
             result = { selected: true, profile, changed };
           }
+        } else if (message.method === "removeColumn") {
+          const key = message.params?.key ?? "";
+          const column = columns.find((candidate) => candidate.key === key);
+          if (column?.kind === "temporary") {
+            columns.splice(columns.indexOf(column), 1);
+          } else if (column && !hidden.includes(key)) {
+            hidden.push(key);
+          }
+          // Emulate the extension: reload the webview with the new column set.
+          setTimeout(
+            () =>
+              window.postMessage(
+                { jsonrpc: "2.0", method: "columnsChanged" },
+                "*",
+              ),
+            0,
+          );
+          result = null;
+        } else if (message.method === "resetColumns") {
+          hidden.length = 0;
+          for (let index = columns.length - 1; index >= 0; index--) {
+            if (columns[index].kind === "temporary") {
+              columns.splice(index, 1);
+            }
+          }
+          setTimeout(
+            () =>
+              window.postMessage(
+                { jsonrpc: "2.0", method: "columnsChanged" },
+                "*",
+              ),
+            0,
+          );
+          result = null;
         }
         setTimeout(
           () =>
@@ -924,6 +988,10 @@ test("the footer shows the capture profile and applies a new one", async ({
   await page.goto("/list");
   const button = page.getByRole("button", { name: "Default", exact: true });
   await expect(button).toBeVisible();
+  await button.hover();
+  await expect(page.locator(".crumbs-tooltip")).toContainText(
+    "click to change",
+  );
   await button.click();
   await expect
     .poll(() =>
@@ -955,6 +1023,162 @@ test("temporary columns render italic with a tooltip and no grid errors", async 
   await expect(page.locator(".ag-tooltip")).toContainText(
     "Temporary — lost when this pane closes",
   );
+});
+
+test("header context menu removes temporary columns and hides and resets profile columns", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=temporary-column");
+  const headers = page.getByRole("columnheader");
+  await expect(headers).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+    "Source Port",
+  ]);
+  // A temporary column offers Remove Column plus Reset Columns while the
+  // layout is dirty, not Hide Column.
+  await page
+    .getByRole("columnheader", { name: "Source Port" })
+    .click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "Remove Column",
+    "Reset Columns",
+  ]);
+  await menu.getByRole("menuitem", { name: "Remove Column" }).click();
+  await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  // A profile column offers Hide Column; with nothing hidden there is no Reset.
+  await page
+    .getByRole("columnheader", { name: "tcp.port" })
+    .click({ button: "right" });
+  await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
+    "Hide Column",
+  ]);
+  await page.getByRole("menuitem", { name: "Hide Column" }).click();
+  await expect(headers).toHaveText(["Number", "Time"]);
+  // With a hidden column the menu gains Reset Columns behind a separator.
+  await page
+    .getByRole("columnheader", { name: "Number" })
+    .click({ button: "right" });
+  const resetMenu = page.getByRole("menu");
+  await expect(resetMenu.getByRole("menuitem")).toHaveText([
+    "Hide Column",
+    "Reset Columns",
+  ]);
+  await expect(resetMenu.getByRole("separator")).toBeVisible();
+  await resetMenu.getByRole("menuitem", { name: "Reset Columns" }).click();
+  await expect(headers).toHaveText(["Number", "tcp.port", "Time"]);
+});
+
+test("the header context menu supports keyboard navigation and Escape", async ({
+  page,
+}) => {
+  await page.goto("/list");
+  const headers = page.getByRole("columnheader");
+  await page
+    .getByRole("columnheader", { name: "tcp.port" })
+    .click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "Hide Column" })).toHaveClass(
+    /active/,
+  );
+  await page.keyboard.press("Enter");
+  await expect(headers).toHaveText(["Number", "Time"]);
+  // Escape closes the menu without selecting anything.
+  await page
+    .getByRole("columnheader", { name: "Number" })
+    .click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(headers).toHaveText(["Number", "Time"]);
+});
+
+test("hiding and resetting columns preserves the user's arrangement", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const headers = page.getByRole("columnheader");
+  await dragColumnBefore(page, "Time", "Number");
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+  // Hiding a column keeps the remaining columns in their arranged order.
+  await page
+    .getByRole("columnheader", { name: "Number" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide Column" }).click();
+  await expect(headers).toHaveText(["Time", "tcp.port"]);
+  // Resetting brings the column back at its arranged position.
+  await page
+    .getByRole("columnheader", { name: "Time" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Reset Columns" }).click();
+  await expect(headers).toHaveText(["Time", "Number", "tcp.port"]);
+});
+
+test("hidden columns survive a profile switch in the same pane", async ({
+  page,
+}) => {
+  await page.goto("/list?scenario=reorder");
+  const headers = page.getByRole("columnheader");
+  await page
+    .getByRole("columnheader", { name: "tcp.port" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide Column" }).click();
+  await expect(headers).toHaveText(["Number", "Time"]);
+  // The new profile adds a column; the hidden one stays hidden.
+  await page.getByRole("button", { name: "Default", exact: true }).click();
+  await expect(headers).toHaveText(["Number", "Time", "Source Port"]);
+  await expect(
+    page.getByRole("button", { name: "Classic", exact: true }),
+  ).toBeVisible();
+});
+
+test("the footer flags modified columns and resets them on click", async ({
+  page,
+}, testInfo) => {
+  const indicator = page.getByRole("button", {
+    name: "Reset columns to profile default",
+  });
+  await page.goto("/list");
+  await expect(indicator).toHaveCount(0);
+  await page.goto("/list?scenario=temporary-column");
+  await expect(indicator).toBeVisible();
+  await expect(indicator).not.toHaveAttribute("title");
+  // The hover tooltip is the shared VS Code-style hover, not a native title.
+  await indicator.hover();
+  await expect(page.locator(".crumbs-tooltip")).toContainText("1 temporary");
+  await page.screenshot({
+    path: testInfo.outputPath("columns-dirty-footer.png"),
+    clip: { x: 450, y: 480, width: 550, height: 120 },
+  });
+  // Clicking resets the layout to the profile default.
+  await indicator.click();
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+  ]);
+  await expect(indicator).toHaveCount(0);
+  // Hiding a profile column flags the layout again.
+  await page
+    .getByRole("columnheader", { name: "tcp.port" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide Column" }).click();
+  await expect(indicator).toBeVisible();
+  await indicator.hover();
+  await expect(page.locator(".crumbs-tooltip")).toContainText("1 hidden");
+  await indicator.click();
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Number",
+    "tcp.port",
+    "Time",
+  ]);
+  await expect(indicator).toHaveCount(0);
 });
 
 test("keeps the user's column order across reloads and appends new columns last", async ({

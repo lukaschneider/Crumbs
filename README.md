@@ -60,7 +60,7 @@ Open Settings and search for **Crumbs**.
 | `crumbs.frameHex.rowLength` | Bytes per row; defaults to `16`. |
 | `crumbs.frameHex.setLength` | Bytes per group; defaults to `8`. |
 
-Hex settings take effect immediately. Reopen a capture after changing its packet colors, profile, or executable. Frame list columns come from the active Wireshark profile — customize them in Wireshark (Edit → Preferences → Columns) and they apply per profile.
+Hex settings take effect immediately. Reopen a capture after changing its packet colors, profile, or executable. Frame list columns come from the active Wireshark profile — customize them in Wireshark (Edit → Preferences → Columns) and they apply per profile. Right-click a column header to remove a temporary column or hide a profile column for that pane only; a warning icon in the footer flags modified layouts — click it (or choose **Reset Columns** in the header menu) to restore the profile's columns. Per-pane changes survive retries and profile switches, and your column arrangement is kept.
 
 **Profiles.** The profile button in the frame list footer shows the profile of the open pane; click it (or run **Crumbs: Select Wireshark Profile**) to pick a profile for that pane only — its capture restarts once with the new profile. Profiles are discovered with the configured `crumbs.tshark`. In the picker, the ★ marks the default profile from `crumbs.profile`; use an item's star button to change that default without leaving the picker. Each pane keeps its own sharkd session and profile choice, so split panes of the same file stay independent; a pane's choice lasts until that pane is closed.
 

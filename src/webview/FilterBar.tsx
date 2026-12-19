@@ -10,6 +10,7 @@ import type {
   FilterValidation,
 } from "../types/displayFilter";
 import { FilterToolbarIcon } from "./FilterToolbarIcon";
+import { Tooltip } from "./Tooltip";
 
 type Rpc = TypedJSONRPCServerAndClient<
   FrameListWebviewMethods,
@@ -403,19 +404,22 @@ export function FilterBar({
             )}
           </span>
         </div>
-        <button
-          className="filter-toolbar-button"
-          type="button"
-          disabled={busy}
-          aria-label="Recent filters"
-          title="Recent filters"
-          aria-expanded={popup === "history"}
-          onClick={() =>
-            setPopup((previous) => (previous === "history" ? null : "history"))
-          }
-        >
-          <FilterToolbarIcon name="history" />
-        </button>
+        <Tooltip text="Recent filters" side="bottom">
+          <button
+            className="filter-toolbar-button"
+            type="button"
+            disabled={busy}
+            aria-label="Recent filters"
+            aria-expanded={popup === "history"}
+            onClick={() =>
+              setPopup((previous) =>
+                previous === "history" ? null : "history",
+              )
+            }
+          >
+            <FilterToolbarIcon name="history" />
+          </button>
+        </Tooltip>
         <button
           className="filter-apply"
           type="button"
@@ -496,46 +500,49 @@ export function FilterBar({
         >
           <div className="filter-popup-header">
             <span className="filter-popup-label">Recent filters</span>
-            <button
-              className="filter-toolbar-button"
-              type="button"
-              aria-label="Clear history"
-              title="Clear history"
-              disabled={!history.length}
-              onClick={() => {
-                void editHistory();
-              }}
-            >
-              <FilterToolbarIcon name="close-all" />
-            </button>
+            <Tooltip text="Clear history" side="bottom">
+              <button
+                className="filter-toolbar-button"
+                type="button"
+                aria-label="Clear history"
+                disabled={!history.length}
+                onClick={() => {
+                  void editHistory();
+                }}
+              >
+                <FilterToolbarIcon name="close-all" />
+              </button>
+            </Tooltip>
           </div>
           <div className="filter-popup-list">
             {history.map((filter) => (
               <div className="filter-history-row" key={filter}>
-                <button
-                  className="filter-toolbar-button"
-                  type="button"
-                  aria-label={`Remove ${filter} from history`}
-                  title="Remove from history"
-                  onClick={() => {
-                    void editHistory(filter);
-                  }}
-                >
-                  <FilterToolbarIcon name="close" />
-                </button>
-                <button
-                  type="button"
-                  className="filter-option"
-                  title={filter}
-                  onClick={() => {
-                    setDraft(filter);
-                    setCursor(filter.length);
-                    input.current?.focus();
-                    setPopup(null);
-                  }}
-                >
-                  <span className="filter-option-label">{filter}</span>
-                </button>
+                <Tooltip text="Remove from history" side="bottom-start">
+                  <button
+                    className="filter-toolbar-button"
+                    type="button"
+                    aria-label={`Remove ${filter} from history`}
+                    onClick={() => {
+                      void editHistory(filter);
+                    }}
+                  >
+                    <FilterToolbarIcon name="close" />
+                  </button>
+                </Tooltip>
+                <Tooltip text={filter} side="bottom">
+                  <button
+                    type="button"
+                    className="filter-option"
+                    onClick={() => {
+                      setDraft(filter);
+                      setCursor(filter.length);
+                      input.current?.focus();
+                      setPopup(null);
+                    }}
+                  >
+                    <span className="filter-option-label">{filter}</span>
+                  </button>
+                </Tooltip>
               </div>
             ))}
             {!history.length && (

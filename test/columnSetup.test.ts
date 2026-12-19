@@ -22,11 +22,18 @@ const status = {
   ],
 } as StatusResponse;
 
+const profileColumns = [
+  { key: "%m", header: "No.", kind: "profile" },
+  { key: "%t", header: "Time", kind: "profile" },
+  { key: "%i", header: "Info", kind: "profile" },
+];
+
 describe("buildColumns", () => {
-  it("leaves fields empty without additions so sharkd uses profile defaults", () => {
+  it("leaves fields empty without overrides so sharkd uses profile defaults", () => {
     expect(buildColumns(info, status, [])).toEqual({
-      headers: ["No.", "Time", "Info"],
+      columns: profileColumns,
       fields: {},
+      hidden: 0,
     });
   });
 
@@ -36,8 +43,12 @@ describe("buildColumns", () => {
         { title: "udp.srcport", field: "udp.srcport" },
       ]),
     ).toEqual({
-      headers: ["No.", "Time", "Info", "udp.srcport"],
+      columns: [
+        ...profileColumns,
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
       fields: { column0: 0, column1: 1, column2: 2, column3: "udp.srcport:0" },
+      hidden: 0,
     });
   });
 
@@ -58,11 +69,66 @@ describe("buildColumns", () => {
     expect(
       buildColumns(info, customStatus, [
         { title: "dns", field: "dns.qry.name" },
-      ]).fields,
+      ]),
     ).toEqual({
-      column0: 0,
-      column1: "tcp.port:-1",
-      column2: "dns.qry.name:0",
+      columns: [
+        { key: "%m", header: "No.", kind: "profile" },
+        { key: "tcp.port:-1", header: "port", kind: "profile" },
+        { key: "dns.qry.name", header: "dns", kind: "temporary" },
+      ],
+      fields: {
+        column0: 0,
+        column1: "tcp.port:-1",
+        column2: "dns.qry.name:0",
+      },
+      hidden: 0,
+    });
+  });
+
+  it("hides removed profile columns and reconstructs the rest", () => {
+    expect(buildColumns(info, status, [], ["%t"])).toEqual({
+      columns: [profileColumns[0], profileColumns[2]],
+      fields: { column0: 0, column1: 2 },
+      hidden: 1,
+    });
+  });
+
+  it("combines removals with additions", () => {
+    expect(
+      buildColumns(
+        info,
+        status,
+        [{ title: "udp.srcport", field: "udp.srcport" }],
+        ["%t"],
+      ),
+    ).toEqual({
+      columns: [
+        profileColumns[0],
+        profileColumns[2],
+        { key: "udp.srcport", header: "udp.srcport", kind: "temporary" },
+      ],
+      fields: { column0: 0, column1: 2, column2: "udp.srcport:0" },
+      hidden: 1,
+    });
+  });
+
+  it("ignores removal keys that are not part of the profile", () => {
+    expect(buildColumns(info, status, [], ["%zzz"])).toEqual({
+      columns: profileColumns,
+      fields: { column0: 0, column1: 1, column2: 2 },
+      hidden: 0,
+    });
+  });
+
+  it("gives columns without reported formats no key and keeps defaults", () => {
+    const plain = { frames: 10, duration: 0, columns: ["No.", "Time"] };
+    expect(buildColumns(info, plain as StatusResponse, [])).toEqual({
+      columns: [
+        { key: "", header: "No.", kind: "profile" },
+        { key: "", header: "Time", kind: "profile" },
+      ],
+      fields: {},
+      hidden: 0,
     });
   });
 
@@ -78,6 +144,9 @@ describe("buildColumns", () => {
     expect(() =>
       buildColumns(info, broken, [{ title: "x", field: "y" }]),
     ).toThrow("Unknown profile column format: %nope");
+    expect(() => buildColumns(info, broken, [], ["%t"])).toThrow(
+      "Unknown profile column format: %nope",
+    );
   });
 
   it("rejects inconsistent column info instead of misaligning columns", () => {
@@ -89,6 +158,9 @@ describe("buildColumns", () => {
     expect(() =>
       buildColumns(info, inconsistent, [{ title: "x", field: "y" }]),
     ).toThrow("Inconsistent column info");
+    expect(() => buildColumns(info, inconsistent, [], ["%t"])).toThrow(
+      "Inconsistent column info",
+    );
   });
 
   it("rejects more than 32 columns", () => {

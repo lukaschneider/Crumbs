@@ -36,6 +36,7 @@ export default class FrameList {
   #filter: FilterState = { filter: "", revision: 0, numRows: 0 };
   #applying = 0;
   #addedColumns: AddedColumn[] = [];
+  #removedColumns: string[] = [];
   #columnFields: Record<`column${number}`, string | number> = {};
   #disposables: vscode.Disposable[] = [];
 
@@ -99,6 +100,46 @@ export default class FrameList {
       this.#reset();
     });
     this.#rpc.addMethod("selectProfile", () => this.chooseProfile());
+    this.#rpc.addMethod("removeColumn", async ({ key }) => {
+      // Re-hiding an already hidden column is a no-op; anything else must
+      // resolve against the current column set so stale keys cannot accumulate.
+      if (this.#removedColumns.includes(key)) {
+        return;
+      }
+      const init = await this.#init();
+      const column = key
+        ? init.columns.find((candidate) => candidate.key === key)
+        : undefined;
+      if (!column) {
+        throw new Error("Unknown column");
+      }
+      if (init.columns.length < 2) {
+        throw new Error("The last remaining column cannot be removed");
+      }
+      if (column.kind === "temporary") {
+        this.#addedColumns = this.#addedColumns.filter(
+          (added) => added.field !== key,
+        );
+      } else {
+        this.#removedColumns.push(key);
+      }
+      this.#initialized = undefined;
+      this.#rpc.notify("columnsChanged", undefined);
+    });
+    this.#rpc.addMethod("resetColumns", () => {
+      // Reset the pane's column layout to the profile default: unhide profile
+      // columns and drop temporary additions.
+      if (
+        this.#removedColumns.length === 0 &&
+        this.#addedColumns.length === 0
+      ) {
+        return;
+      }
+      this.#removedColumns = [];
+      this.#addedColumns = [];
+      this.#initialized = undefined;
+      this.#rpc.notify("columnsChanged", undefined);
+    });
     this.#rpc.addMethod("openSettings", async ({ setting }) => {
       const allowed = ["sharkd", "profile"];
       const query = allowed.includes(setting) ? `crumbs.${setting}` : "crumbs";
@@ -364,12 +405,17 @@ export default class FrameList {
               "crumbs.frameList",
               this.session.uri,
             );
-            const columns = buildColumns(info, status, this.#addedColumns);
+            const columns = buildColumns(
+              info,
+              status,
+              this.#addedColumns,
+              this.#removedColumns,
+            );
             this.#columnFields = columns.fields;
             return {
               numRows: analyse.frames,
-              columnHeaders: columns.headers,
-              temporaryColumns: this.#addedColumns.length,
+              columns: columns.columns,
+              hiddenColumns: columns.hidden,
               colorCoding: config.get("colorCoding", true),
               profile: this.session.profile,
             };
